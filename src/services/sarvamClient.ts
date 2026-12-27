@@ -63,14 +63,26 @@ async function fetchJsonOnce<T>(
   try {
     const response = await fetch(url, { ...init, signal: controller.signal });
     let payload: unknown = null;
+    let validJson = true;
     try {
       payload = await response.json();
     } catch {
+      validJson = false;
       payload = null;
     }
 
     if (!response.ok) {
       return { ok: false, error: mapStatusError(response.status, payload) };
+    }
+    if (!validJson || typeof payload !== "object" || payload === null) {
+      return {
+        ok: false,
+        error: {
+          kind: "upstream",
+          message: "Invalid response payload from server.",
+          status: response.status,
+        },
+      };
     }
     return { ok: true, data: payload as T, cached: false };
   } catch (err) {
