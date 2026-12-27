@@ -1,12 +1,49 @@
 export interface Env {
   SARVAM_API_KEY: string;
+  MOCK_SARVAM?: string;
+  KILL_SWITCH?: string;
 }
 
 const SARVAM_BASE = "https://api.sarvam.ai";
 const MAX_ANSWER_LENGTH = 240;
-const MAX_ATTEMPT_LENGTH = 500;
-const MAX_AUDIO_BYTES = 2 * 1024 * 1024; // 2 MB
+const MAX_ATTEMPT_LENGTH = 240;
+const MAX_AUDIO_BYTES = 1 * 1024 * 1024; // 1 MB (~10-15s compressed audio)
 const MULTIPART_OVERHEAD_BYTES = 64 * 1024;
+
+const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000; // 1 hour
+const RATE_LIMITS: Record<string, number> = {
+  "/api/grade": 30,
+  "/api/hint": 15,
+  "/api/transcribe": 10,
+};
+
+// Best-effort per-isolate rate limiter for local/demo protection.
+// Swap to Cloudflare Rate Limiting bindings or KV for multi-isolate enforcement.
+const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function isRateLimited(request: Request, pathname: string): boolean {
+  const limit = RATE_LIMITS[pathname];
+  if (!limit) return false;
+  const ip = request.headers.get("CF-Connecting-IP") || "local";
+  const key = `${ip}:${pathname}`;
+  const now = Date.now();
+  const bucket = rateBuckets.get(key);
+  if (!bucket || now >= bucket.resetAt) {
+    rateBuckets.set(key, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
+    return false;
+  }
+  if (bucket.count >= limit) return true;
+  bucket.count += 1;
+  return false;
+}
+
+const MOCK_HINTS: Record<string, string> = {
+  en: "Try tracking values you have already seen so each lookup takes constant time.",
+  hi: "Jo values aap pehle dekh chuke hain unhe store karke dekhein, taaki lookup fast ho sake.",
+  ta: "Munbe partha values-ai store panni paaru, appo lookup vegama nadakkum.",
+  hinglish: "Jo values pehle dekhi hain unhe ek map mein rakho, nested loop ki zaroorat nahi padegi.",
+  tanglish: "Pona values-ai oru dict-la store pannu, O(n) la solve pannalaam.",
+};
 
 const GRADE_TIMEOUT_MS = 10_000;
 const HINT_TIMEOUT_MS = 15_000;
@@ -20,7 +57,7 @@ const HINT_SYSTEM_PROMPT =
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Authorization",
 };
 
@@ -84,6 +121,16 @@ async function handleGrade(request: Request, env: Env): Promise<Response> {
     if (!isNonEmptyString(desc)) {
       return json({ error: "All prismOptions values must be non-empty strings" }, 400);
     }
+  }
+
+  if (env.MOCK_SARVAM === "true") {
+    const labels = entries.map(([label]) => label);
+    const probabilities: Record<string, number> = {};
+    const rest = labels.length > 1 ? Number((0.15 / (labels.length - 1)).toFixed(4)) : 0;
+    for (let i = 0; i < labels.length; i++) {
+      probabilities[labels[i]] = i === 0 ? 0.85 : rest;
+    }
+    return json({ choice: labels[0], probabilities });
   }
 
   let upstream: Response;
@@ -173,6 +220,10 @@ async function handleHint(request: Request, env: Env): Promise<Response> {
     return json({ error: `userAttempt exceeds ${MAX_ATTEMPT_LENGTH} characters` }, 400);
   }
 
+  if (env.MOCK_SARVAM === "true") {
+    return json({ hint: MOCK_HINTS[language] ?? MOCK_HINTS.en });
+  }
+
   let upstream: Response;
   try {
     upstream = await fetch(`${SARVAM_BASE}/v2/chat/completions`, {
@@ -183,7 +234,8 @@ async function handleHint(request: Request, env: Env): Promise<Response> {
       },
       body: JSON.stringify({
         model: "sarvam-105b-conversations",
-        max_tokens: 140,
+        // Reasoning is disabled by default on sarvam-105b-conversations.
+        max_tokens: 120,
         temperature: 0.3,
         messages: [
           { role: "system", content: HINT_SYSTEM_PROMPT },
@@ -230,7 +282,7 @@ async function handleTranscribe(request: Request, env: Env): Promise<Response> {
   if (contentLengthHeader) {
     const contentLength = Number(contentLengthHeader);
     if (Number.isFinite(contentLength) && contentLength > MAX_AUDIO_BYTES + MULTIPART_OVERHEAD_BYTES) {
-      return json({ error: "Audio file exceeds 2 MB limit" }, 413);
+      return json({ error: "Audio file exceeds 1 MB limit" }, 413);
     }
   }
 
@@ -246,7 +298,11 @@ async function handleTranscribe(request: Request, env: Env): Promise<Response> {
     return json({ error: "Missing non-empty 'file' field" }, 400);
   }
   if (file.size > MAX_AUDIO_BYTES) {
-    return json({ error: "Audio file exceeds 2 MB limit" }, 413);
+    return json({ error: "Audio file exceeds 1 MB limit" }, 413);
+  }
+
+  if (env.MOCK_SARVAM === "true") {
+    return json({ transcript: "Mock transcript: I would use a hash map to track seen values." });
   }
 
   const outbound = new FormData();
@@ -293,6 +349,14 @@ export default {
     }
 
     const { pathname } = new URL(request.url);
+
+    if (pathname === "/api/health") {
+      if (request.method !== "GET") {
+        return json({ error: "Method not allowed" }, 405);
+      }
+      return json({ ok: true });
+    }
+
     const isKnownRoute =
       pathname === "/api/grade" || pathname === "/api/hint" || pathname === "/api/transcribe";
 
@@ -304,8 +368,17 @@ export default {
       return json({ error: "Method not allowed" }, 405);
     }
 
-    if (!env.SARVAM_API_KEY) {
-      return json({ error: "Server missing SARVAM_API_KEY" }, 500);
+    if (env.KILL_SWITCH === "true") {
+      return json({ error: "Service temporarily paused to protect credits" }, 503);
+    }
+
+    if (env.MOCK_SARVAM !== "true") {
+      if (isRateLimited(request, pathname)) {
+        return json({ error: "Rate limit exceeded" }, 429);
+      }
+      if (!env.SARVAM_API_KEY) {
+        return json({ error: "Server missing SARVAM_API_KEY" }, 500);
+      }
     }
 
     if (pathname === "/api/grade") return handleGrade(request, env);
