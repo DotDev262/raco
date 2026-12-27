@@ -1,0 +1,301 @@
+[
+  {
+    "id": "u1-single-pass-sum",
+    "unitId": "unit-1",
+    "concept": "single_pass_sum",
+    "difficulty": 0,
+    "type": "mcq",
+    "prompt": "What is the time complexity of finding the sum of an array of length n in a single loop?",
+    "xpReward": 10,
+    "options": [
+      { "id": "a", "label": "O(1)" },
+      { "id": "b", "label": "O(log n)" },
+      { "id": "c", "label": "O(n)" },
+      { "id": "d", "label": "O(n^2)" }
+    ],
+    "answer": "c",
+    "hintSeed": "Count how many times the loop visits each element in the array.",
+    "visualization": {
+      "kind": "array_strip",
+      "title": "Running sum scan",
+      "frames": [
+        {
+          "label": "Start at index 0",
+          "values": [4, 2, 7, 1],
+          "pointers": { "i": 0 },
+          "highlightIndices": [0],
+          "note": "total = 0 + 4 = 4"
+        },
+        {
+          "label": "Step to index 2",
+          "values": [4, 2, 7, 1],
+          "pointers": { "i": 2 },
+          "highlightIndices": [0, 1, 2],
+          "note": "total = 6 + 7 = 13"
+        },
+        {
+          "label": "Finished in 1 pass",
+          "values": [4, 2, 7, 1],
+          "pointers": { "i": 3 },
+          "highlightIndices": [0, 1, 2, 3],
+          "note": "Visited each item once -> total = 14"
+        }
+      ]
+    }
+  },
+  {
+    "id": "u1-max-profit-invariant",
+    "unitId": "unit-1",
+    "concept": "max_profit",
+    "difficulty": 1,
+    "type": "mcq",
+    "prompt": "In Best Time to Buy and Sell Stock (single pass), what two values do you track as you walk forward?",
+    "xpReward": 15,
+    "options": [
+      { "id": "a", "label": "min_price so far and max_profit so far" },
+      { "id": "b", "label": "max_price so far and array sum" },
+      { "id": "c", "label": "last two prices only" },
+      { "id": "d", "label": "sorted copy of prices" }
+    ],
+    "answer": "a",
+    "hintSeed": "To sell today for max profit, you only need the cheapest price seen before today.",
+    "visualization": {
+      "kind": "array_strip",
+      "title": "max_profit invariant",
+      "frames": [
+        {
+          "label": "Day 0: price 7",
+          "values": [7, 1, 5, 3, 6],
+          "pointers": { "min": 0, "i": 0 },
+          "highlightIndices": [0],
+          "note": "min_price = 7, max_profit = 0"
+        },
+        {
+          "label": "Day 1: new low 1",
+          "values": [7, 1, 5, 3, 6],
+          "pointers": { "min": 1, "i": 1 },
+          "highlightIndices": [1],
+          "note": "min_price = 1, max_profit = 0"
+        },
+        {
+          "label": "Day 4: sell at 6",
+          "values": [7, 1, 5, 3, 6],
+          "pointers": { "min": 1, "i": 4 },
+          "highlightIndices": [1, 4],
+          "note": "6 - 1 = 5 -> max_profit = 5"
+        }
+      ]
+    }
+  },
+  {
+    "id": "u1-max-profit-bug",
+    "unitId": "unit-1",
+    "concept": "max_profit",
+    "difficulty": 1,
+    "type": "spot_bug",
+    "prompt": "Spot the bug in this single-pass max_profit function.",
+    "codeSnippet": "def max_profit(prices):\n    min_price = 0\n    best = 0\n    for p in prices:\n        min_price = min(min_price, p)\n        best = max(best, p - min_price)\n    return best",
+    "xpReward": 15,
+    "options": [
+      { "id": "a", "label": "min_price starts at 0 instead of float('inf') (or prices[0])" },
+      { "id": "b", "label": "best should start at float('inf')" },
+      { "id": "c", "label": "Loop must run backwards" },
+      { "id": "d", "label": "Should return min_price" }
+    ],
+    "answer": "a",
+    "hintSeed": "If all stock prices are positive (like [7, 2, 5]), what does min(0, p) return?"
+  },
+  {
+    "id": "u1-max-profit-remediation",
+    "unitId": "unit-1",
+    "concept": "max_profit",
+    "difficulty": 0,
+    "type": "fill_blank",
+    "remediationFor": "u1-max-profit-bug",
+    "prompt": "Fill the blank to initialize min_price safely for any non-empty positive price list.",
+    "codeSnippet": "min_price = ________\nbest = 0\nfor p in prices:\n    min_price = min(min_price, p)\n    best = max(best, p - min_price)",
+    "xpReward": 10,
+    "options": [
+      { "id": "a", "label": "prices[0]" },
+      { "id": "b", "label": "0" },
+      { "id": "c", "label": "-1" },
+      { "id": "d", "label": "len(prices)" }
+    ],
+    "answer": "a",
+    "hintSeed": "Pick the first real price from the array so comparisons stay grounded in actual days.",
+    "visualization": {
+      "kind": "array_strip",
+      "title": "Why min_price = 0 breaks",
+      "frames": [
+        {
+          "label": "Wrong init: 0",
+          "values": [7, 2, 5],
+          "pointers": { "i": 0 },
+          "highlightIndices": [0],
+          "note": "7 - 0 = 7 (fake profit!)"
+        },
+        {
+          "label": "Safe init: prices[0]",
+          "values": [7, 2, 5],
+          "pointers": { "min": 0, "i": 2 },
+          "highlightIndices": [1, 2],
+          "note": "5 - 2 = 3 (real best profit)"
+        }
+      ]
+    }
+  },
+  {
+    "id": "u1-max-profit-explain",
+    "unitId": "unit-1",
+    "concept": "max_profit",
+    "difficulty": 1,
+    "type": "explain_check",
+    "prompt": "In 1-2 sentences, explain why updating min_price and max_profit in one pass finds the best buy/sell pair.",
+    "xpReward": 20,
+    "hintSeed": "Every sell day only needs the lowest buy price strictly before or on that day.",
+    "prismOptions": {
+      "got_it": "Explains tracking the running minimum buy price before each sell day to compute max profit in O(n) time.",
+      "partial": "Mentions one pass or min/max but misses why the order (buy before sell) holds.",
+      "misconception": "Confuses global min/max order or recommends sorting/nested loops without invariant."
+    }
+  },
+  {
+    "id": "u1-shell-pipe-flow",
+    "unitId": "unit-1",
+    "concept": "shell_pipes",
+    "difficulty": 0,
+    "type": "mcq",
+    "prompt": "In a shell pipeline, what does `|` pass from the left command to the right command?",
+    "xpReward": 10,
+    "options": [
+      { "id": "a", "label": "Left command's stdout into right command's stdin" },
+      { "id": "b", "label": "Exit code only" },
+      { "id": "c", "label": "Source code files on disk" },
+      { "id": "d", "label": "Environment variables" }
+    ],
+    "answer": "a",
+    "hintSeed": "Each stage consumes text lines from standard input and writes filtered lines to standard output.",
+    "visualization": {
+      "kind": "pipe_flow",
+      "title": "cat errors.log | grep FAIL | wc -l",
+      "frames": [
+        {
+          "label": "Stage 1: read log",
+          "stages": [
+            { "command": "cat errors.log", "output": "OK\nFAIL\nFAIL", "active": true },
+            { "command": "grep FAIL", "output": "(waiting)" },
+            { "command": "wc -l", "output": "(waiting)" }
+          ],
+          "note": "stdout streams all 3 lines to the pipe"
+        },
+        {
+          "label": "Stage 2: filter",
+          "stages": [
+            { "command": "cat errors.log", "output": "done" },
+            { "command": "grep FAIL", "output": "FAIL\nFAIL", "active": true },
+            { "command": "wc -l", "output": "(waiting)" }
+          ],
+          "note": "Only matching lines continue downstream"
+        },
+        {
+          "label": "Stage 3: count",
+          "stages": [
+            { "command": "cat errors.log", "output": "done" },
+            { "command": "grep FAIL", "output": "done" },
+            { "command": "wc -l", "output": "2", "active": true }
+          ],
+          "note": "Final stdout prints 2"
+        }
+      ]
+    }
+  },
+  {
+    "id": "u1-git-head-explain",
+    "unitId": "unit-1",
+    "concept": "git_head",
+    "difficulty": 1,
+    "type": "explain_check",
+    "prompt": "Look at the commit graph. In 1-2 sentences, explain what HEAD points to when you switch branches vs. detached HEAD.",
+    "xpReward": 20,
+    "hintSeed": "Normally HEAD points to a branch name that moves with new commits; detached HEAD points directly to a commit hash.",
+    "prismOptions": {
+      "got_it": "Explains that HEAD usually points to a branch ref, and detached HEAD points directly to a commit hash.",
+      "partial": "Knows HEAD tracks the current commit but is fuzzy on branch ref vs direct commit.",
+      "misconception": "Thinks HEAD deletes commits or is always stuck on main."
+    },
+    "visualization": {
+      "kind": "commit_graph",
+      "title": "HEAD vs detached HEAD",
+      "frames": [
+        {
+          "label": "Attached to main",
+          "commits": [
+            { "id": "c1", "parentIds": [], "message": "init" },
+            { "id": "c2", "parentIds": ["c1"], "message": "add arrays", "branches": ["main"], "isHead": true, "highlight": true }
+          ],
+          "note": "HEAD -> main -> c2"
+        },
+        {
+          "label": "git checkout c1 (detached)",
+          "commits": [
+            { "id": "c1", "parentIds": [], "message": "init", "isHead": true, "highlight": true },
+            { "id": "c2", "parentIds": ["c1"], "message": "add arrays", "branches": ["main"] }
+          ],
+          "note": "HEAD -> c1 directly; main stays at c2"
+        }
+      ]
+    }
+  },
+  {
+    "id": "u1-boss-arrays",
+    "unitId": "unit-1",
+    "concept": "arrays_single_pass",
+    "difficulty": 2,
+    "type": "mcq",
+    "isBoss": true,
+    "prompt": "Boss Check: You need max subarray sum AND max stock profit in O(n) time and O(1) space. What core pattern do both share?",
+    "xpReward": 40,
+    "options": [
+      { "id": "a", "label": "Maintain a small rolling state invariant while scanning left to right" },
+      { "id": "b", "label": "Sort the array first to group neighbors" },
+      { "id": "c", "label": "Check all (i, j) pairs with nested loops" },
+      { "id": "d", "label": "Store every prefix in a 2D matrix" }
+    ],
+    "answer": "a",
+    "hintSeed": "At each step i, ask: what minimal summary of elements 0..i-1 do I need?",
+    "visualization": {
+      "kind": "state_machine",
+      "title": "Single-pass invariant loop",
+      "frames": [
+        {
+          "label": "Initialize summary state",
+          "states": [
+            { "id": "init", "label": "Init state", "active": true },
+            { "id": "step", "label": "Update best" },
+            { "id": "done", "label": "Return answer" }
+          ],
+          "transitions": [
+            { "from": "init", "to": "step", "label": "next item" },
+            { "from": "step", "to": "step", "label": "more items" },
+            { "from": "step", "to": "done", "label": "end of array" }
+          ],
+          "note": "Constant memory O(1) holds the running summary"
+        },
+        {
+          "label": "Fold each element into state",
+          "states": [
+            { "id": "init", "label": "Init state" },
+            { "id": "step", "label": "Update best", "active": true },
+            { "id": "done", "label": "Return answer" }
+          ],
+          "transitions": [
+            { "from": "init", "to": "step", "label": "next item" },
+            { "from": "step", "to": "step", "label": "more items", "active": true },
+            { "from": "step", "to": "done", "label": "end of array" }
+          ],
+          "note": "One transition per element keeps total time O(n)"
+        }
+      ]
+    }
+  }
+]
