@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { getHintOrAnalogy, gradeExplanation, speakText } from "@/services/sarvamClient";
+import { useRacoStore } from "@/store/useRacoStore";
 
 const memoryStorage = new Map<string, string>();
+const diskCache = new Map<string, string>();
 
 vi.mock("react-native", () => ({
   Platform: { OS: "android" },
@@ -18,12 +21,32 @@ vi.mock("@react-native-async-storage/async-storage", () => ({
   },
 }));
 
-import { getHintOrAnalogy, gradeExplanation, speakText } from "@/services/sarvamClient";
-import { useRacoStore } from "@/store/useRacoStore";
+vi.mock("expo-file-system", () => ({
+  Paths: { cache: "file:///cache" },
+  File: class MockFile {
+    uri: string;
+    constructor(...parts: string[]) {
+      this.uri = parts.join("/");
+    }
+    get exists(): boolean {
+      return diskCache.has(this.uri);
+    }
+    create(): void {
+      if (!diskCache.has(this.uri)) diskCache.set(this.uri, "");
+    }
+    async write(content: string): Promise<void> {
+      diskCache.set(this.uri, content);
+    }
+    delete(): void {
+      diskCache.delete(this.uri);
+    }
+  },
+}));
 
 describe("useRacoStore cache & persistence", () => {
   beforeEach(() => {
     memoryStorage.clear();
+    diskCache.clear();
     vi.restoreAllMocks();
     useRacoStore.getState().resetProgress();
     useRacoStore.getState().clearCache();
@@ -118,23 +141,44 @@ describe("useRacoStore cache & persistence", () => {
     expect(useRacoStore.getState().getCached("k:0")).toBeUndefined();
     expect(useRacoStore.getState().getCached<{ i: number }>("k:64")).toEqual({ i: 64 });
 
-    // Confirm grade & speak entries read back cleanly from cache without fetch.
+    // Confirm speak:* entries are excluded from AsyncStorage apiCache.
+    store.setCached("speak:en:should-not-persist", { audioBase64: "HUGE", mimeType: "audio/wav" });
+    expect(useRacoStore.getState().getCached("speak:en:should-not-persist")).toBeUndefined();
+
+    // Confirm grade & disk-backed speak entries read back cleanly without fetch.
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
-    store.setCached("grade:seed:my answer", {
+    store.setCached("grade:seed:my answer:got_it=ok|partial=p", {
       understanding: "got_it",
       needsVisualReview: false,
       nextDifficulty: 2,
       choice: "got_it",
       probabilities: { got_it: 0.9, partial: 0.1 },
     });
-    store.setCached("speak:en:nice", { audioBase64: "BBB", mimeType: "audio/wav" });
+    diskCache.set("file:///cache/raco-tts-speak_en_nice.wav", "BBB");
 
     const g = await gradeExplanation({ hintSeed: "Seed", answer: "My   Answer", prismOptions: { got_it: "ok", partial: "p" } });
     const s = await speakText({ text: "Nice", language: "en" });
 
     expect(g.ok && g.cached && g.data.understanding === "got_it").toBe(true);
-    expect(s.ok && s.cached && s.data.audioBase64 === "BBB").toBe(true);
+    expect(s.ok && s.cached && s.data.cachedUri === "file:///cache/raco-tts-speak_en_nice.wav").toBe(true);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("defaults preferredVisualMode to diagram, updates via setter, and persists via partialize", async () => {
+    expect(useRacoStore.getState().preferredVisualMode).toBe("diagram");
+
+    useRacoStore.getState().setPreferredVisualMode("analogy");
+    expect(useRacoStore.getState().preferredVisualMode).toBe("analogy");
+
+    await Promise.resolve();
+    const raw = memoryStorage.get("raco-store-v1");
+    expect(raw).toBeDefined();
+    const parsed = JSON.parse(raw as string) as { state: Record<string, unknown> };
+    expect(parsed.state.preferredVisualMode).toBe("analogy");
+
+    // Resetting progress preserves user's visual mode preference.
+    useRacoStore.getState().resetProgress();
+    expect(useRacoStore.getState().preferredVisualMode).toBe("analogy");
   });
 });

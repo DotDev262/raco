@@ -8,6 +8,9 @@ const SARVAM_BASE = "https://api.sarvam.ai";
 const MAX_ANSWER_LENGTH = 240;
 const MAX_ATTEMPT_LENGTH = 240;
 const MAX_SPEAK_LENGTH = 240;
+const MAX_HINT_SEED_LENGTH = 400;
+const MAX_PRISM_OPTIONS = 10;
+const MAX_PRISM_OPTION_LENGTH = 240;
 const MAX_AUDIO_BYTES = 1 * 1024 * 1024; // 1 MB (~10-15s compressed audio)
 const MULTIPART_OVERHEAD_BYTES = 64 * 1024;
 
@@ -29,6 +32,11 @@ function isRateLimited(request: Request, pathname: string): boolean {
   const ip = request.headers.get("CF-Connecting-IP") || "local";
   const key = `${ip}:${pathname}`;
   const now = Date.now();
+  if (rateBuckets.size > 500) {
+    for (const [k, v] of rateBuckets) {
+      if (now >= v.resetAt) rateBuckets.delete(k);
+    }
+  }
   const bucket = rateBuckets.get(key);
   if (!bucket || now >= bucket.resetAt) {
     rateBuckets.set(key, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
@@ -114,6 +122,62 @@ function mapFetchError(err: unknown): Response {
   return json({ error: "Upstream request failed" }, 502);
 }
 
+interface PrismGradePayload {
+  answers?: {
+    understanding?: {
+      choice?: string;
+      probabilities?: Record<string, number>;
+    };
+    needs_visual_review?: {
+      noul?: number;
+      choice?: string;
+    };
+    next_difficulty?: {
+      score?: number | string;
+      choice?: string;
+    };
+  };
+}
+
+export function parseGradeResponse(data: PrismGradePayload): {
+  understanding: string;
+  needsVisualReview: boolean;
+  nextDifficulty: number;
+  choice: string;
+  probabilities: Record<string, number>;
+} | null {
+  const understandingAns = data.answers?.understanding;
+  if (!understandingAns || !isPlainObject(understandingAns.probabilities)) {
+    return null;
+  }
+
+  const understanding =
+    typeof understandingAns.choice === "string" && UNDERSTANDING_LABELS.has(understandingAns.choice)
+      ? understandingAns.choice
+      : "partial";
+
+  const visualAns = data.answers?.needs_visual_review;
+  const needsVisualReview =
+    typeof visualAns?.noul === "number" ? visualAns.noul > 0.5 : visualAns?.choice === "yes";
+
+  const diffRaw = data.answers?.next_difficulty?.score ?? data.answers?.next_difficulty?.choice;
+  let nextDifficulty = 1;
+  if (typeof diffRaw === "number" && Number.isFinite(diffRaw)) {
+    nextDifficulty = Math.max(0, Math.min(2, Math.round(diffRaw)));
+  } else if (typeof diffRaw === "string") {
+    const idx = DIFFICULTY_LABELS.indexOf(diffRaw);
+    if (idx !== -1) nextDifficulty = idx;
+  }
+
+  return {
+    understanding,
+    needsVisualReview,
+    nextDifficulty,
+    choice: understanding,
+    probabilities: understandingAns.probabilities,
+  };
+}
+
 async function handleGrade(request: Request, env: Env): Promise<Response> {
   let payload: unknown;
   try {
@@ -131,6 +195,9 @@ async function handleGrade(request: Request, env: Env): Promise<Response> {
   if (!isNonEmptyString(hintSeed)) {
     return json({ error: "hintSeed must be a non-empty string" }, 400);
   }
+  if (hintSeed.length > MAX_HINT_SEED_LENGTH) {
+    return json({ error: `hintSeed exceeds ${MAX_HINT_SEED_LENGTH} characters` }, 400);
+  }
   if (typeof answer !== "string" || answer.trim().length === 0) {
     return json({ error: "answer must be a non-empty string" }, 400);
   }
@@ -142,12 +209,15 @@ async function handleGrade(request: Request, env: Env): Promise<Response> {
   }
 
   const entries = Object.entries(prismOptions);
-  if (entries.length < 2 || entries.length > 255) {
-    return json({ error: "prismOptions must contain between 2 and 255 entries" }, 400);
+  if (entries.length < 2 || entries.length > MAX_PRISM_OPTIONS) {
+    return json({ error: `prismOptions must contain between 2 and ${MAX_PRISM_OPTIONS} entries` }, 400);
   }
   for (const [, desc] of entries) {
     if (!isNonEmptyString(desc)) {
       return json({ error: "All prismOptions values must be non-empty strings" }, 400);
+    }
+    if (desc.length > MAX_PRISM_OPTION_LENGTH) {
+      return json({ error: `Each prismOptions value must be at most ${MAX_PRISM_OPTION_LENGTH} characters` }, 400);
     }
   }
 
@@ -223,58 +293,88 @@ async function handleGrade(request: Request, env: Env): Promise<Response> {
     return json({ error: "Upstream grading failed", status: upstream.status }, 502);
   }
 
-  let data: {
-    answers?: {
-      understanding?: {
-        choice?: string;
-        probabilities?: Record<string, number>;
-      };
-      needs_visual_review?: {
-        noul?: number;
-        choice?: string;
-      };
-      next_difficulty?: {
-        score?: number | string;
-        choice?: string;
-      };
-    };
-  };
+  let data: PrismGradePayload;
   try {
     data = await upstream.json();
   } catch {
     return json({ error: "Invalid upstream response" }, 502);
   }
 
-  const understandingAns = data.answers?.understanding;
-  if (!understandingAns || !isPlainObject(understandingAns.probabilities)) {
+  const parsed = parseGradeResponse(data);
+  if (!parsed) {
     return json({ error: "Missing probabilities in upstream response" }, 502);
   }
 
-  const understanding =
-    typeof understandingAns.choice === "string" && UNDERSTANDING_LABELS.has(understandingAns.choice)
-      ? understandingAns.choice
-      : "partial";
+  return json(parsed);
+}
 
-  const visualAns = data.answers?.needs_visual_review;
-  const needsVisualReview =
-    typeof visualAns?.noul === "number" ? visualAns.noul > 0.5 : visualAns?.choice === "yes";
+export interface ParsedHintPayload {
+  lessonId: string;
+  language: string;
+  hintSeed: string;
+  userAttempt: string;
+  mode: string;
+}
 
-  const diffRaw = data.answers?.next_difficulty?.score ?? data.answers?.next_difficulty?.choice;
-  let nextDifficulty = 1;
-  if (typeof diffRaw === "number" && Number.isFinite(diffRaw)) {
-    nextDifficulty = Math.max(0, Math.min(2, Math.round(diffRaw)));
-  } else if (typeof diffRaw === "string") {
-    const idx = DIFFICULTY_LABELS.indexOf(diffRaw);
-    if (idx !== -1) nextDifficulty = idx;
+export function parseHintPayload(
+  payload: unknown,
+): { ok: true; value: ParsedHintPayload } | { ok: false; status: 400; error: string } {
+  if (!isPlainObject(payload)) {
+    return { ok: false, status: 400, error: "Request body must be a JSON object" };
   }
 
-  return json({
-    understanding,
-    needsVisualReview,
-    nextDifficulty,
-    choice: understanding,
-    probabilities: understandingAns.probabilities,
-  });
+  const { lessonId, language, hintSeed, userAttempt, mode = "hint" } = payload;
+
+  if (!isNonEmptyString(lessonId)) {
+    return { ok: false, status: 400, error: "lessonId must be a non-empty string" };
+  }
+  if (typeof language !== "string" || !ALLOWED_LANGUAGES.has(language)) {
+    return {
+      ok: false,
+      status: 400,
+      error: "language must be one of: en, hi, ta, hinglish, tanglish",
+    };
+  }
+  if (typeof mode !== "string" || !ALLOWED_HINT_MODES.has(mode)) {
+    return { ok: false, status: 400, error: "mode must be one of: hint, analogy" };
+  }
+  if (!isNonEmptyString(hintSeed)) {
+    return { ok: false, status: 400, error: "hintSeed must be a non-empty string" };
+  }
+  if (hintSeed.length > MAX_HINT_SEED_LENGTH) {
+    return {
+      ok: false,
+      status: 400,
+      error: `hintSeed exceeds ${MAX_HINT_SEED_LENGTH} characters`,
+    };
+  }
+  if (typeof userAttempt !== "string") {
+    return { ok: false, status: 400, error: "userAttempt must be a string" };
+  }
+  if (userAttempt.length > MAX_ATTEMPT_LENGTH) {
+    return {
+      ok: false,
+      status: 400,
+      error: `userAttempt exceeds ${MAX_ATTEMPT_LENGTH} characters`,
+    };
+  }
+
+  return {
+    ok: true,
+    value: { lessonId, language, hintSeed, userAttempt, mode },
+  };
+}
+
+export function extractHintContent(payload: unknown): string | null {
+  if (!isPlainObject(payload)) return null;
+  const choices = payload.choices;
+  if (!Array.isArray(choices) || choices.length === 0) return null;
+  const first = choices[0];
+  if (!isPlainObject(first) || !isPlainObject(first.message)) return null;
+  const content = first.message.content;
+  if (typeof content !== "string") return null;
+  const trimmed = content.trim();
+  return trimmed.length > 0 ? trimmed : null;
 }
 
 async function handleHint(request: Request, env: Env): Promise<Response> {
@@ -285,30 +385,12 @@ async function handleHint(request: Request, env: Env): Promise<Response> {
     return json({ error: "Invalid JSON body" }, 400);
   }
 
-  if (!isPlainObject(payload)) {
-    return json({ error: "Request body must be a JSON object" }, 400);
+  const parsed = parseHintPayload(payload);
+  if (!parsed.ok) {
+    return json({ error: parsed.error }, parsed.status);
   }
 
-  const { lessonId, language, hintSeed, userAttempt, mode = "hint" } = payload;
-
-  if (!isNonEmptyString(lessonId)) {
-    return json({ error: "lessonId must be a non-empty string" }, 400);
-  }
-  if (typeof language !== "string" || !ALLOWED_LANGUAGES.has(language)) {
-    return json({ error: "language must be one of: en, hi, ta, hinglish, tanglish" }, 400);
-  }
-  if (typeof mode !== "string" || !ALLOWED_HINT_MODES.has(mode)) {
-    return json({ error: "mode must be one of: hint, analogy" }, 400);
-  }
-  if (!isNonEmptyString(hintSeed)) {
-    return json({ error: "hintSeed must be a non-empty string" }, 400);
-  }
-  if (typeof userAttempt !== "string") {
-    return json({ error: "userAttempt must be a string" }, 400);
-  }
-  if (userAttempt.length > MAX_ATTEMPT_LENGTH) {
-    return json({ error: `userAttempt exceeds ${MAX_ATTEMPT_LENGTH} characters` }, 400);
-  }
+  const { lessonId, language, hintSeed, userAttempt, mode } = parsed.value;
 
   if (env.MOCK_SARVAM === "true") {
     const mockMap = mode === "analogy" ? MOCK_ANALOGIES : MOCK_HINTS;
@@ -348,16 +430,14 @@ async function handleHint(request: Request, env: Env): Promise<Response> {
     return json({ error: "Upstream hint generation failed", status: upstream.status }, 502);
   }
 
-  let data: {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
+  let data: unknown;
   try {
     data = await upstream.json();
   } catch {
     return json({ error: "Invalid upstream response" }, 502);
   }
 
-  const hint = data.choices?.[0]?.message?.content?.trim();
+  const hint = extractHintContent(data);
   if (!hint) {
     return json({ error: "Empty hint in upstream response" }, 502);
   }

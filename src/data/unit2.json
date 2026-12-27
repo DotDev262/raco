@@ -1,0 +1,275 @@
+[
+  {
+    "id": "u2-pipe-sort-uniq",
+    "unitId": "unit-2",
+    "concept": "shell_pipelines",
+    "difficulty": 0,
+    "type": "mcq",
+    "prompt": "Why does `uniq -c` usually come right after `sort` in a shell pipeline?",
+    "xpReward": 10,
+    "options": [
+      { "id": "a", "label": "uniq only collapses adjacent duplicate lines" },
+      { "id": "b", "label": "sort deletes empty lines automatically" },
+      { "id": "c", "label": "uniq requires root permissions otherwise" },
+      { "id": "d", "label": "sort converts stdin into JSON" }
+    ],
+    "answer": "a",
+    "hintSeed": "uniq compares each line only with the previous line it just read.",
+    "visualization": {
+      "kind": "pipe_flow",
+      "title": "grep ERROR app.log | sort | uniq -c",
+      "frames": [
+        {
+          "label": "Filter errors",
+          "stages": [
+            { "command": "grep ERROR app.log", "output": "TIMEOUT\n404\nTIMEOUT", "active": true },
+            { "command": "sort", "output": "(waiting)" },
+            { "command": "uniq -c", "output": "(waiting)" }
+          ],
+          "note": "Duplicate TIMEOUT lines are not adjacent yet"
+        },
+        {
+          "label": "Sort lines",
+          "stages": [
+            { "command": "grep ERROR app.log", "output": "done" },
+            { "command": "sort", "output": "404\nTIMEOUT\nTIMEOUT", "active": true },
+            { "command": "uniq -c", "output": "(waiting)" }
+          ],
+          "note": "Identical lines are now grouped side by side"
+        },
+        {
+          "label": "Count runs",
+          "stages": [
+            { "command": "grep ERROR app.log", "output": "done" },
+            { "command": "sort", "output": "done" },
+            { "command": "uniq -c", "output": "1 404\n2 TIMEOUT", "active": true }
+          ],
+          "note": "Final stdout shows accurate counts"
+        }
+      ]
+    }
+  },
+  {
+    "id": "u2-pipe-xargs-bug",
+    "unitId": "unit-2",
+    "concept": "shell_xargs",
+    "difficulty": 1,
+    "type": "spot_bug",
+    "prompt": "Spot the bug when filenames contain spaces in this pipeline.",
+    "codeSnippet": "find . -name '*.log' | xargs rm",
+    "xpReward": 15,
+    "options": [
+      { "id": "a", "label": "Whitespace splits filenames; use -print0 with xargs -0" },
+      { "id": "b", "label": "rm cannot delete .log files" },
+      { "id": "c", "label": "find must run after xargs" },
+      { "id": "d", "label": "*.log requires sudo" }
+    ],
+    "answer": "a",
+    "hintSeed": "Think about what delimiter xargs splits on by default when given `my error.log`."
+  },
+  {
+    "id": "u2-pipe-xargs-remediation",
+    "unitId": "unit-2",
+    "concept": "shell_xargs",
+    "difficulty": 0,
+    "type": "fill_blank",
+    "remediationFor": "u2-pipe-xargs-bug",
+    "prompt": "Fill the flag so `xargs` splits on null bytes instead of spaces.",
+    "codeSnippet": "find . -name '*.log' -print0 | xargs ____ rm",
+    "xpReward": 10,
+    "options": [
+      { "id": "a", "label": "-0" },
+      { "id": "b", "label": "-n" },
+      { "id": "c", "label": "-r" },
+      { "id": "d", "label": "-v" }
+    ],
+    "answer": "a",
+    "hintSeed": "Pair `-print0` with the matching zero-delimiter flag on `xargs`.",
+    "visualization": {
+      "kind": "pipe_flow",
+      "title": "Null-delimited safe deletion",
+      "frames": [
+        {
+          "label": "Emit null-separated paths",
+          "stages": [
+            { "command": "find . -name '*.log' -print0", "output": "app.log\\0my err.log\\0", "active": true },
+            { "command": "xargs -0 rm", "output": "(waiting)" }
+          ],
+          "note": "Spaces inside filenames stay intact"
+        },
+        {
+          "label": "Invoke rm safely",
+          "stages": [
+            { "command": "find . -name '*.log' -print0", "output": "done" },
+            { "command": "xargs -0 rm", "output": "rm \"app.log\" \"my err.log\"", "active": true }
+          ],
+          "note": "Each path arrives as a single argument"
+        }
+      ]
+    }
+  },
+  {
+    "id": "u2-git-rebase-vs-merge",
+    "unitId": "unit-2",
+    "concept": "git_rebase",
+    "difficulty": 1,
+    "type": "explain_check",
+    "prompt": "In 1-2 sentences, explain the difference between `git merge` and `git rebase` when updating a feature branch from `main`.",
+    "xpReward": 20,
+    "hintSeed": "merge keeps both histories with a merge commit; rebase replays your commits on top of the target branch.",
+    "prismOptions": {
+      "got_it": "Explains merge preserves history via a merge commit while rebase replays commits onto main for linear history.",
+      "partial": "Knows they both combine changes but misses history shape or commit rewriting.",
+      "misconception": "Thinks rebase deletes main or is identical to merge."
+    },
+    "visualization": {
+      "kind": "commit_graph",
+      "title": "Rebase replays commits linearly",
+      "frames": [
+        {
+          "label": "Before rebase",
+          "commits": [
+            { "id": "c1", "parentIds": [], "message": "init" },
+            { "id": "c2", "parentIds": ["c1"], "message": "main update", "branches": ["main"] },
+            { "id": "c3", "parentIds": ["c1"], "message": "feat A", "branches": ["feat"], "isHead": true, "highlight": true }
+          ],
+          "note": "feat branched from c1 while main moved to c2"
+        },
+        {
+          "label": "After git rebase main",
+          "commits": [
+            { "id": "c1", "parentIds": [], "message": "init" },
+            { "id": "c2", "parentIds": ["c1"], "message": "main update", "branches": ["main"] },
+            { "id": "c3'", "parentIds": ["c2"], "message": "feat A", "branches": ["feat"], "isHead": true, "highlight": true }
+          ],
+          "note": "c3' is a new commit replayed on top of c2"
+        }
+      ]
+    }
+  },
+  {
+    "id": "u2-git-detached-head",
+    "unitId": "unit-2",
+    "concept": "git_head_recovery",
+    "difficulty": 1,
+    "type": "mcq",
+    "prompt": "You made a commit while in detached HEAD state. Which command saves it safely on a new branch?",
+    "xpReward": 15,
+    "options": [
+      { "id": "a", "label": "git switch -c saved-work" },
+      { "id": "b", "label": "git checkout main --force" },
+      { "id": "c", "label": "git clean -fd" },
+      { "id": "d", "label": "git rm -rf ." }
+    ],
+    "answer": "a",
+    "hintSeed": "Create a branch pointing at your current HEAD commit before switching away.",
+    "visualization": {
+      "kind": "commit_graph",
+      "title": "Rescue a detached HEAD commit",
+      "frames": [
+        {
+          "label": "Detached commit",
+          "commits": [
+            { "id": "c1", "parentIds": [], "message": "init", "branches": ["main"] },
+            { "id": "c2", "parentIds": ["c1"], "message": "wip fix", "isHead": true, "highlight": true }
+          ],
+          "note": "No branch points to c2 yet"
+        },
+        {
+          "label": "git switch -c saved-work",
+          "commits": [
+            { "id": "c1", "parentIds": [], "message": "init", "branches": ["main"] },
+            { "id": "c2", "parentIds": ["c1"], "message": "wip fix", "branches": ["saved-work"], "isHead": true, "highlight": true }
+          ],
+          "note": "HEAD -> saved-work -> c2 (safe!)"
+        }
+      ]
+    }
+  },
+  {
+    "id": "u2-vim-modes",
+    "unitId": "unit-2",
+    "concept": "vim_modes",
+    "difficulty": 0,
+    "type": "mcq",
+    "prompt": "In Vim, what does `ciw` do from Normal mode?",
+    "xpReward": 15,
+    "options": [
+      { "id": "a", "label": "Changes (deletes) inner word and enters Insert mode" },
+      { "id": "b", "label": "Copies the entire file to clipboard" },
+      { "id": "c", "label": "Closes the current window without saving" },
+      { "id": "d", "label": "Comments out the whole line" }
+    ],
+    "answer": "a",
+    "hintSeed": "Read the grammar: operator `c` (change) + text object `iw` (inner word).",
+    "visualization": {
+      "kind": "state_machine",
+      "title": "Vim modal transitions",
+      "frames": [
+        {
+          "label": "Start in Normal mode",
+          "states": [
+            { "id": "normal", "label": "Normal", "active": true },
+            { "id": "insert", "label": "Insert" },
+            { "id": "visual", "label": "Visual" }
+          ],
+          "transitions": [
+            { "from": "normal", "to": "insert", "label": "i / a / ciw" },
+            { "from": "insert", "to": "normal", "label": "Esc" },
+            { "from": "normal", "to": "visual", "label": "v / V" },
+            { "from": "visual", "to": "normal", "label": "Esc" }
+          ],
+          "note": "Operators like dd and ciw always start in Normal mode"
+        },
+        {
+          "label": "Press ciw -> Insert mode",
+          "states": [
+            { "id": "normal", "label": "Normal" },
+            { "id": "insert", "label": "Insert", "active": true },
+            { "id": "visual", "label": "Visual" }
+          ],
+          "transitions": [
+            { "from": "normal", "to": "insert", "label": "i / a / ciw", "active": true },
+            { "from": "insert", "to": "normal", "label": "Esc" },
+            { "from": "normal", "to": "visual", "label": "v / V" },
+            { "from": "visual", "to": "normal", "label": "Esc" }
+          ],
+          "note": "Type replacement text, then press Esc to return"
+        }
+      ]
+    }
+  },
+  {
+    "id": "u2-vim-explain",
+    "unitId": "unit-2",
+    "concept": "vim_workflow",
+    "difficulty": 1,
+    "type": "explain_check",
+    "prompt": "In 1-2 sentences, explain why Vim separates Normal mode from Insert mode instead of letting you always type text.",
+    "xpReward": 20,
+    "hintSeed": "Keeping keys free for motions and operators lets you edit structurally without leaving the home row.",
+    "prismOptions": {
+      "got_it": "Explains that separating navigation/editing commands from text entry enables composable motions/operators on the home row.",
+      "partial": "Mentions shortcuts or saving time but misses modal separation of commands vs typing.",
+      "misconception": "Thinks Normal mode is read-only forever or only exists to save files."
+    }
+  },
+  {
+    "id": "u2-boss-workflow",
+    "unitId": "unit-2",
+    "concept": "missing_semester_boss",
+    "difficulty": 2,
+    "type": "mcq",
+    "isBoss": true,
+    "prompt": "Boss Check: You want to find duplicate error lines in logs, fix a typo in Vim, and save your work on a clean branch. Which combo works?",
+    "xpReward": 40,
+    "options": [
+      { "id": "a", "label": "grep|sort|uniq -c -> ciw + Esc + :wq -> git switch -c fix && git commit" },
+      { "id": "b", "label": "uniq|grep|sort -> :q! -> git clean -fd" },
+      { "id": "c", "label": "find|xargs rm -> dd -> git reset --hard" },
+      { "id": "d", "label": "cat file > file -> i -> git push --force main" }
+    ],
+    "answer": "a",
+    "hintSeed": "Pick the safe pipeline (sort before uniq), save changes with `:wq`, and commit onto a branch."
+  }
+]

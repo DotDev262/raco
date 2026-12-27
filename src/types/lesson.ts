@@ -6,6 +6,8 @@ export type HintMode = "hint" | "analogy";
 
 export type UnderstandingLevel = "got_it" | "partial" | "misconception";
 
+export type VisualMode = "diagram" | "trace" | "analogy";
+
 export interface ArrayStripFrame {
   label: string;
   values: (number | string)[];
@@ -141,5 +143,6 @@ export interface TranscribeResponse {
 export interface SpeakResponse {
   audioBase64: string;
   mimeType: string;
+  cachedUri?: string;
   mocked?: boolean;
 }

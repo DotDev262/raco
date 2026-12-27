@@ -37,7 +37,7 @@ export interface DrillResultUpdate extends EngineState {
 
 function toDayKey(isoOrDate: Date | string): string {
   const d = typeof isoOrDate === "string" ? new Date(isoOrDate) : isoOrDate;
-  return d.toISOString().slice(0, 10);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
 function dayDiff(fromDay: string, toDay: string): number {

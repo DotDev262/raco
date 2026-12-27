@@ -1,3 +1,5 @@
+import { File, Paths } from "expo-file-system";
+
 import { useRacoStore } from "@/store/useRacoStore";
 import type {
   GradeResponse,
@@ -32,6 +34,17 @@ const TRANSCRIBE_TIMEOUT_MS = 25_000;
 
 function normalizeKeyPart(input: string): string {
   return input.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+export function toAudioCacheFilename(cacheKey: string): string {
+  return `raco-tts-${cacheKey.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80)}.wav`;
+}
+
+function serializePrismOptions(prismOptions: Record<string, string>): string {
+  return Object.entries(prismOptions)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${normalizeKeyPart(k)}=${normalizeKeyPart(v)}`)
+    .join("|");
 }
 
 function getBaseUrl(override?: string): string {
@@ -115,7 +128,7 @@ export async function gradeExplanation(params: {
   prismOptions: Record<string, string>;
   baseUrlOverride?: string;
 }): Promise<SarvamResult<GradeResponse>> {
-  const cacheKey = `grade:${normalizeKeyPart(params.hintSeed)}:${normalizeKeyPart(params.answer)}`;
+  const cacheKey = `grade:${normalizeKeyPart(params.hintSeed)}:${normalizeKeyPart(params.answer)}:${serializePrismOptions(params.prismOptions)}`;
   const store = useRacoStore.getState();
   const cached = store.getCached<GradeResponse>(cacheKey);
   if (cached) {
@@ -212,10 +225,13 @@ export async function speakText(params: {
   baseUrlOverride?: string;
 }): Promise<SarvamResult<SpeakResponse>> {
   const cacheKey = `speak:${params.language}:${normalizeKeyPart(params.text)}`;
-  const store = useRacoStore.getState();
-  const cached = store.getCached<SpeakResponse>(cacheKey);
-  if (cached) {
-    return { ok: true, data: cached, cached: true };
+  const file = new File(Paths.cache, toAudioCacheFilename(cacheKey));
+  if (file.exists) {
+    return {
+      ok: true,
+      data: { audioBase64: "", mimeType: "audio/wav", cachedUri: file.uri },
+      cached: true,
+    };
   }
 
   const baseUrl = getBaseUrl(params.baseUrlOverride);
@@ -232,8 +248,18 @@ export async function speakText(params: {
     REQUEST_TIMEOUT_MS,
   );
 
-  if (result.ok) {
-    store.setCached(cacheKey, result.data);
+  if (result.ok && result.data.audioBase64) {
+    try {
+      file.create({ overwrite: true });
+      await file.write(result.data.audioBase64, { encoding: "base64" });
+      return {
+        ok: true,
+        data: { ...result.data, cachedUri: file.uri },
+        cached: false,
+      };
+    } catch {
+      // Best-effort disk cache write; still return the audio response.
+    }
   }
   return result;
 }

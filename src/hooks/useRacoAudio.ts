@@ -10,7 +10,7 @@ import {
 } from "expo-audio";
 import { File, Paths } from "expo-file-system";
 
-import { transcribeAudio } from "@/services/sarvamClient";
+import { toAudioCacheFilename, transcribeAudio } from "@/services/sarvamClient";
 import type { SupportedLanguage } from "@/types/lesson";
 
 const MAX_RECORDING_MS = 12_000;
@@ -22,10 +22,6 @@ const SPEECH_RECORDING_OPTIONS: RecordingOptions = {
   numberOfChannels: 1,
   bitRate: 64_000,
 };
-
-function sanitizeCacheKey(cacheKey: string): string {
-  return `raco-tts-${cacheKey.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80)}.wav`;
-}
 
 function safeDeleteFile(uri: string | null | undefined): void {
   if (!uri) return;
@@ -60,6 +56,7 @@ export function useRacoAudio(): UseRacoAudioResult {
   const playerSubRef = useRef<{ remove: () => void } | null>(null);
   const autoStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isRecordingRef = useRef(false);
+  const stopPromiseRef = useRef<Promise<string | null> | null>(null);
 
   const [isRecording, setIsRecording] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -113,7 +110,7 @@ export function useRacoAudio(): UseRacoAudioResult {
           allowsRecording: false,
         });
 
-        const file = new File(Paths.cache, sanitizeCacheKey(cacheKey));
+        const file = new File(Paths.cache, toAudioCacheFilename(cacheKey));
         if (!file.exists) {
           file.create({ overwrite: true });
           await file.write(audioBase64, { encoding: "base64" });
@@ -140,11 +137,21 @@ export function useRacoAudio(): UseRacoAudioResult {
 
   const stopRecordingOnly = useCallback(async (): Promise<string | null> => {
     clearAutoStopTimer();
+    if (stopPromiseRef.current) {
+      return stopPromiseRef.current;
+    }
     if (!isRecordingRef.current) return null;
+    const stopPromise = recorder.stop().then(() => recorder.uri ?? null);
+    stopPromiseRef.current = stopPromise;
     isRecordingRef.current = false;
     setIsRecording(false);
-    await recorder.stop();
-    return recorder.uri ?? null;
+    try {
+      return await stopPromise;
+    } finally {
+      if (stopPromiseRef.current === stopPromise) {
+        stopPromiseRef.current = null;
+      }
+    }
   }, [clearAutoStopTimer, recorder]);
 
   const startRecording = useCallback(async (): Promise<boolean> => {
@@ -193,7 +200,9 @@ export function useRacoAudio(): UseRacoAudioResult {
       let uri: string | null = null;
 
       try {
-        if (isRecordingRef.current) {
+        if (stopPromiseRef.current) {
+          uri = await stopPromiseRef.current;
+        } else if (isRecordingRef.current) {
           uri = await stopRecordingOnly();
         } else {
           // Covers the case where the 12s auto-stop timer already ended recording.

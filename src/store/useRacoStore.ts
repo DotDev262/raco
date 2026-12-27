@@ -9,7 +9,9 @@ import {
   type DrillOutcome,
   type DrillResultUpdate,
 } from "@/services/lessonEngine";
-import type { ConceptMastery, Drill, SupportedLanguage } from "@/types/lesson";
+import type { ConceptMastery, Drill, SupportedLanguage, VisualMode } from "@/types/lesson";
+
+export type { VisualMode } from "@/types/lesson";
 
 const MAX_CACHE_ENTRIES = 60;
 
@@ -37,6 +39,7 @@ export interface RacoPersistedState {
   lastHeartRefillAt: number;
   sessionCombo: number;
   language: SupportedLanguage;
+  preferredVisualMode: VisualMode;
   completedDrillIds: string[];
   mastery: Record<string, ConceptMastery>;
   weakQueue: string[];
@@ -50,6 +53,7 @@ export interface RacoStore extends RacoPersistedState {
   lastError: string | null;
 
   setLanguage: (language: SupportedLanguage) => void;
+  setPreferredVisualMode: (mode: VisualMode) => void;
   setBackendBaseUrl: (url: string) => void;
   recordDrillResult: (drill: Drill, outcome: DrillOutcome) => DrillResultUpdate;
   refillHearts: () => void;
@@ -74,6 +78,7 @@ function createInitialPersistedState(): RacoPersistedState {
     lastHeartRefillAt: Date.now(),
     sessionCombo: 0,
     language: "hinglish",
+    preferredVisualMode: "diagram",
     completedDrillIds: [],
     mastery: {},
     weakQueue: [],
@@ -90,6 +95,8 @@ export const useRacoStore = create<RacoStore>()(
       lastError: null,
 
       setLanguage: (language) => set({ language }),
+
+      setPreferredVisualMode: (preferredVisualMode) => set({ preferredVisualMode }),
 
       setBackendBaseUrl: (url) => set({ backendBaseUrl: url.trim().replace(/\/+$/, "") }),
 
@@ -127,6 +134,8 @@ export const useRacoStore = create<RacoStore>()(
       },
 
       setCached: <T>(key: string, value: T) => {
+        // Keep base64 WAV audio out of AsyncStorage; speakText caches files on disk.
+        if (key.startsWith("speak:")) return;
         const current = get().apiCache;
         const next: Record<string, ApiCacheEntry> = {
           ...current,
@@ -154,6 +163,7 @@ export const useRacoStore = create<RacoStore>()(
         set({
           ...createInitialPersistedState(),
           language: get().language,
+          preferredVisualMode: get().preferredVisualMode,
           backendBaseUrl: get().backendBaseUrl,
           isLoading: false,
           lastError: null,
@@ -174,6 +184,7 @@ export const useRacoStore = create<RacoStore>()(
         lastHeartRefillAt: state.lastHeartRefillAt,
         sessionCombo: state.sessionCombo,
         language: state.language,
+        preferredVisualMode: state.preferredVisualMode,
         completedDrillIds: state.completedDrillIds,
         mastery: state.mastery,
         weakQueue: state.weakQueue,
