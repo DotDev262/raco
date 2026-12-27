@@ -7,6 +7,7 @@ export interface Env {
 const SARVAM_BASE = "https://api.sarvam.ai";
 const MAX_ANSWER_LENGTH = 240;
 const MAX_ATTEMPT_LENGTH = 240;
+const MAX_SPEAK_LENGTH = 240;
 const MAX_AUDIO_BYTES = 1 * 1024 * 1024; // 1 MB (~10-15s compressed audio)
 const MULTIPART_OVERHEAD_BYTES = 64 * 1024;
 
@@ -15,6 +16,7 @@ const RATE_LIMITS: Record<string, number> = {
   "/api/grade": 30,
   "/api/hint": 15,
   "/api/transcribe": 10,
+  "/api/speak": 20,
 };
 
 // Best-effort per-isolate rate limiter for local/demo protection.
@@ -45,15 +47,41 @@ const MOCK_HINTS: Record<string, string> = {
   tanglish: "Pona values-ai oru dict-la store pannu, O(n) la solve pannalaam.",
 };
 
+const MOCK_ANALOGIES: Record<string, string> = {
+  en: "Think of a hash map like a coat check: hand over your ticket number and get your jacket instantly, no searching the whole rack.",
+  hi: "Hash map ko coat check counter ki tarah samjho: ticket number do aur apna jacket turant mil jata hai, sab kuch check nahi karna padta.",
+  ta: "Hash map oru coat check madhiri: ticket number kudutha udane un jacket kidaikkum, ellaam theda vendam.",
+  hinglish: "Hash map ek coat check counter jaisa hai: ticket number do aur jacket instant mil jati hai, pura rack scan nahi karna padta.",
+  tanglish: "Hash map oru coat check madhiri: ticket number kudutha udane value instant-aa kidaikkum, full list theda vendam.",
+};
+
+// Minimal valid 44-byte silent WAV header for zero-credit mock TTS responses.
+const MOCK_AUDIO_BASE64 = "UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
+
+const SPEAK_LANGUAGE_CODES: Record<string, string> = {
+  en: "en-IN",
+  hi: "hi-IN",
+  ta: "ta-IN",
+  hinglish: "hi-IN",
+  tanglish: "ta-IN",
+};
+
 const GRADE_TIMEOUT_MS = 10_000;
 const HINT_TIMEOUT_MS = 15_000;
 const TRANSCRIBE_TIMEOUT_MS = 20_000;
+const SPEAK_TIMEOUT_MS = 15_000;
 
 const ALLOWED_LANGUAGES = new Set(["en", "hi", "ta", "hinglish", "tanglish"]);
+const ALLOWED_HINT_MODES = new Set(["hint", "analogy"]);
+const UNDERSTANDING_LABELS = new Set(["got_it", "partial", "misconception"]);
+const DIFFICULTY_LABELS = ["remediation", "steady", "ready_for_boss"];
 
-// Static system prompt kept at index 0 of messages for prefix caching.
+// Static system prompts kept at index 0 of messages for prefix caching.
 const HINT_SYSTEM_PROMPT =
   "You are Raco, a concise DSA & Python tutor. Give one short, encouraging hint that nudges the learner toward the answer without revealing the full solution or code. Reply in the requested language style (en, hi, ta, hinglish, or tanglish). Keep output under 2 sentences.";
+
+const ANALOGY_SYSTEM_PROMPT =
+  "You are Raco, a concise DSA & Python tutor. Give a short, friendly 2-line everyday analogy for the concept without spoiling the full solution or code. Reply in the requested language style (en, hi, ta, hinglish, or tanglish).";
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -130,7 +158,13 @@ async function handleGrade(request: Request, env: Env): Promise<Response> {
     for (let i = 0; i < labels.length; i++) {
       probabilities[labels[i]] = i === 0 ? 0.85 : rest;
     }
-    return json({ choice: labels[0], probabilities });
+    return json({
+      understanding: "got_it",
+      needsVisualReview: false,
+      nextDifficulty: 2,
+      choice: labels[0],
+      probabilities,
+    });
   }
 
   let upstream: Response;
@@ -146,12 +180,36 @@ async function handleGrade(request: Request, env: Env): Promise<Response> {
         state: {
           hintSeed,
           answer,
+          rubric: prismOptions,
         },
         questions: {
-          grade: {
+          understanding: {
             type: "choice",
-            instructions: "Classify the learner's answer using the rubric criteria.",
-            criteria: prismOptions,
+            instructions: "Classify the learner's explanation of the concept.",
+            criteria: {
+              got_it:
+                typeof prismOptions.got_it === "string"
+                  ? prismOptions.got_it
+                  : "Accurately explains the core concept and approach.",
+              partial:
+                typeof prismOptions.partial === "string"
+                  ? prismOptions.partial
+                  : "Shows partial understanding but misses a key detail.",
+              misconception:
+                typeof prismOptions.misconception === "string"
+                  ? prismOptions.misconception
+                  : "Incorrect reasoning or fundamental confusion.",
+            },
+          },
+          needs_visual_review: {
+            type: "noul",
+            instructions: "Would the learner benefit from a visual diagram or step-by-step trace review?",
+          },
+          next_difficulty: {
+            type: "score",
+            instructions:
+              "Select the learner's next difficulty level: remediation (0), steady (1), or ready_for_boss (2).",
+            criteria: DIFFICULTY_LABELS,
           },
         },
       }),
@@ -167,9 +225,17 @@ async function handleGrade(request: Request, env: Env): Promise<Response> {
 
   let data: {
     answers?: {
-      grade?: {
+      understanding?: {
         choice?: string;
         probabilities?: Record<string, number>;
+      };
+      needs_visual_review?: {
+        noul?: number;
+        choice?: string;
+      };
+      next_difficulty?: {
+        score?: number | string;
+        choice?: string;
       };
     };
   };
@@ -179,14 +245,35 @@ async function handleGrade(request: Request, env: Env): Promise<Response> {
     return json({ error: "Invalid upstream response" }, 502);
   }
 
-  const grade = data.answers?.grade;
-  if (!grade || !isPlainObject(grade.probabilities)) {
+  const understandingAns = data.answers?.understanding;
+  if (!understandingAns || !isPlainObject(understandingAns.probabilities)) {
     return json({ error: "Missing probabilities in upstream response" }, 502);
   }
 
+  const understanding =
+    typeof understandingAns.choice === "string" && UNDERSTANDING_LABELS.has(understandingAns.choice)
+      ? understandingAns.choice
+      : "partial";
+
+  const visualAns = data.answers?.needs_visual_review;
+  const needsVisualReview =
+    typeof visualAns?.noul === "number" ? visualAns.noul > 0.5 : visualAns?.choice === "yes";
+
+  const diffRaw = data.answers?.next_difficulty?.score ?? data.answers?.next_difficulty?.choice;
+  let nextDifficulty = 1;
+  if (typeof diffRaw === "number" && Number.isFinite(diffRaw)) {
+    nextDifficulty = Math.max(0, Math.min(2, Math.round(diffRaw)));
+  } else if (typeof diffRaw === "string") {
+    const idx = DIFFICULTY_LABELS.indexOf(diffRaw);
+    if (idx !== -1) nextDifficulty = idx;
+  }
+
   return json({
-    choice: grade.choice ?? null,
-    probabilities: grade.probabilities,
+    understanding,
+    needsVisualReview,
+    nextDifficulty,
+    choice: understanding,
+    probabilities: understandingAns.probabilities,
   });
 }
 
@@ -202,13 +289,16 @@ async function handleHint(request: Request, env: Env): Promise<Response> {
     return json({ error: "Request body must be a JSON object" }, 400);
   }
 
-  const { lessonId, language, hintSeed, userAttempt } = payload;
+  const { lessonId, language, hintSeed, userAttempt, mode = "hint" } = payload;
 
   if (!isNonEmptyString(lessonId)) {
     return json({ error: "lessonId must be a non-empty string" }, 400);
   }
   if (typeof language !== "string" || !ALLOWED_LANGUAGES.has(language)) {
     return json({ error: "language must be one of: en, hi, ta, hinglish, tanglish" }, 400);
+  }
+  if (typeof mode !== "string" || !ALLOWED_HINT_MODES.has(mode)) {
+    return json({ error: "mode must be one of: hint, analogy" }, 400);
   }
   if (!isNonEmptyString(hintSeed)) {
     return json({ error: "hintSeed must be a non-empty string" }, 400);
@@ -221,8 +311,11 @@ async function handleHint(request: Request, env: Env): Promise<Response> {
   }
 
   if (env.MOCK_SARVAM === "true") {
-    return json({ hint: MOCK_HINTS[language] ?? MOCK_HINTS.en });
+    const mockMap = mode === "analogy" ? MOCK_ANALOGIES : MOCK_HINTS;
+    return json({ hint: mockMap[language] ?? mockMap.en });
   }
+
+  const systemPrompt = mode === "analogy" ? ANALOGY_SYSTEM_PROMPT : HINT_SYSTEM_PROMPT;
 
   let upstream: Response;
   try {
@@ -238,10 +331,10 @@ async function handleHint(request: Request, env: Env): Promise<Response> {
         max_tokens: 120,
         temperature: 0.3,
         messages: [
-          { role: "system", content: HINT_SYSTEM_PROMPT },
+          { role: "system", content: systemPrompt },
           {
             role: "user",
-            content: `lesson: ${lessonId}\nlanguage: ${language}\nseed: ${hintSeed}\nattempt: ${userAttempt || "(empty)"}`,
+            content: `mode: ${mode}\nlesson: ${lessonId}\nlanguage: ${language}\nseed: ${hintSeed}\nattempt: ${userAttempt || "(empty)"}`,
           },
         ],
       }),
@@ -342,6 +435,76 @@ async function handleTranscribe(request: Request, env: Env): Promise<Response> {
   return json({ transcript: data.transcript });
 }
 
+async function handleSpeak(request: Request, env: Env): Promise<Response> {
+  let payload: unknown;
+  try {
+    payload = await request.json();
+  } catch {
+    return json({ error: "Invalid JSON body" }, 400);
+  }
+
+  if (!isPlainObject(payload)) {
+    return json({ error: "Request body must be a JSON object" }, 400);
+  }
+
+  const { text, language } = payload;
+
+  if (!isNonEmptyString(text)) {
+    return json({ error: "text must be a non-empty string" }, 400);
+  }
+  if (text.length > MAX_SPEAK_LENGTH) {
+    return json({ error: `text exceeds ${MAX_SPEAK_LENGTH} characters` }, 400);
+  }
+  if (typeof language !== "string" || !ALLOWED_LANGUAGES.has(language)) {
+    return json({ error: "language must be one of: en, hi, ta, hinglish, tanglish" }, 400);
+  }
+
+  if (env.MOCK_SARVAM === "true") {
+    return json({
+      audioBase64: MOCK_AUDIO_BASE64,
+      mimeType: "audio/wav",
+      mocked: true,
+    });
+  }
+
+  let upstream: Response;
+  try {
+    upstream = await fetch(`${SARVAM_BASE}/text-to-speech`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "api-subscription-key": env.SARVAM_API_KEY,
+      },
+      body: JSON.stringify({
+        text,
+        language_code: SPEAK_LANGUAGE_CODES[language] ?? "en-IN",
+        model: "bulbul:v4-flash",
+      }),
+      signal: AbortSignal.timeout(SPEAK_TIMEOUT_MS),
+    });
+  } catch (err) {
+    return mapFetchError(err);
+  }
+
+  if (!upstream.ok) {
+    return json({ error: "Upstream TTS failed", status: upstream.status }, 502);
+  }
+
+  let data: { audios?: string[] };
+  try {
+    data = await upstream.json();
+  } catch {
+    return json({ error: "Invalid upstream response" }, 502);
+  }
+
+  const audioBase64 = data.audios?.[0];
+  if (typeof audioBase64 !== "string" || audioBase64.length === 0) {
+    return json({ error: "Missing audio in upstream response" }, 502);
+  }
+
+  return json({ audioBase64, mimeType: "audio/wav" });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method === "OPTIONS") {
@@ -358,7 +521,10 @@ export default {
     }
 
     const isKnownRoute =
-      pathname === "/api/grade" || pathname === "/api/hint" || pathname === "/api/transcribe";
+      pathname === "/api/grade" ||
+      pathname === "/api/hint" ||
+      pathname === "/api/transcribe" ||
+      pathname === "/api/speak";
 
     if (!isKnownRoute) {
       return json({ error: "Not found" }, 404);
@@ -383,6 +549,7 @@ export default {
 
     if (pathname === "/api/grade") return handleGrade(request, env);
     if (pathname === "/api/hint") return handleHint(request, env);
+    if (pathname === "/api/speak") return handleSpeak(request, env);
     return handleTranscribe(request, env);
   },
 } satisfies ExportedHandler<Env>;
