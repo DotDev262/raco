@@ -181,4 +181,21 @@ describe("useRacoStore cache & persistence", () => {
     useRacoStore.getState().resetProgress();
     expect(useRacoStore.getState().preferredVisualMode).toBe("analogy");
   });
+
+  it("defaults themePreference to adaptive, updates via setter, and persists via partialize", async () => {
+    expect(useRacoStore.getState().themePreference).toBe("adaptive");
+
+    useRacoStore.getState().setThemePreference("dark");
+    expect(useRacoStore.getState().themePreference).toBe("dark");
+
+    await Promise.resolve();
+    const raw = memoryStorage.get("raco-store-v1");
+    expect(raw).toBeDefined();
+    const parsed = JSON.parse(raw as string) as { state: Record<string, unknown> };
+    expect(parsed.state.themePreference).toBe("dark");
+
+    // Resetting progress preserves user's theme preference.
+    useRacoStore.getState().resetProgress();
+    expect(useRacoStore.getState().themePreference).toBe("dark");
+  });
 });

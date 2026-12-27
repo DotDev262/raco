@@ -27,6 +27,8 @@ export function getDefaultBackendUrl(): string {
   return Platform.OS === "android" ? "http://10.0.2.2:8788" : "http://127.0.0.1:8788";
 }
 
+export type ThemePreference = "light" | "dark" | "adaptive";
+
 export interface RacoPersistedState {
   xp: number;
   dailyXp: number;
@@ -40,6 +42,7 @@ export interface RacoPersistedState {
   sessionCombo: number;
   language: SupportedLanguage;
   preferredVisualMode: VisualMode;
+  themePreference: ThemePreference;
   completedDrillIds: string[];
   mastery: Record<string, ConceptMastery>;
   weakQueue: string[];
@@ -54,6 +57,7 @@ export interface RacoStore extends RacoPersistedState {
 
   setLanguage: (language: SupportedLanguage) => void;
   setPreferredVisualMode: (mode: VisualMode) => void;
+  setThemePreference: (themePreference: ThemePreference) => void;
   setBackendBaseUrl: (url: string) => void;
   recordDrillResult: (drill: Drill, outcome: DrillOutcome) => DrillResultUpdate;
   refillHearts: () => void;
@@ -79,6 +83,7 @@ function createInitialPersistedState(): RacoPersistedState {
     sessionCombo: 0,
     language: "hinglish",
     preferredVisualMode: "diagram",
+    themePreference: "adaptive",
     completedDrillIds: [],
     mastery: {},
     weakQueue: [],
@@ -97,6 +102,8 @@ export const useRacoStore = create<RacoStore>()(
       setLanguage: (language) => set({ language }),
 
       setPreferredVisualMode: (preferredVisualMode) => set({ preferredVisualMode }),
+
+      setThemePreference: (themePreference) => set({ themePreference }),
 
       setBackendBaseUrl: (url) => set({ backendBaseUrl: url.trim().replace(/\/+$/, "") }),
 
@@ -164,6 +171,7 @@ export const useRacoStore = create<RacoStore>()(
           ...createInitialPersistedState(),
           language: get().language,
           preferredVisualMode: get().preferredVisualMode,
+          themePreference: get().themePreference,
           backendBaseUrl: get().backendBaseUrl,
           isLoading: false,
           lastError: null,
@@ -185,6 +193,7 @@ export const useRacoStore = create<RacoStore>()(
         sessionCombo: state.sessionCombo,
         language: state.language,
         preferredVisualMode: state.preferredVisualMode,
+        themePreference: state.themePreference,
         completedDrillIds: state.completedDrillIds,
         mastery: state.mastery,
         weakQueue: state.weakQueue,
