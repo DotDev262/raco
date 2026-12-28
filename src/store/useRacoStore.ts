@@ -6,6 +6,9 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import {
   applyDrillResult,
   getRefilledHearts,
+  toDayKey,
+  toMonthKey,
+  toWeekKey,
   type DrillOutcome,
   type DrillResultUpdate,
 } from "@/services/lessonEngine";
@@ -29,13 +32,29 @@ export function getDefaultBackendUrl(): string {
 
 export type ThemePreference = "light" | "dark" | "adaptive";
 
+function createLearnerId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `raco-${crypto.randomUUID()}`;
+  }
+  return `raco-${Date.now()}`;
+}
+
 export interface RacoPersistedState {
+  learnerId: string;
+  learnerName: string;
   xp: number;
   dailyXp: number;
+  weeklyXp: number;
+  monthlyXp: number;
   dailyGoalXp: number;
   streakDays: number;
+  bestStreakDays: number;
   streakFreezes: number;
+  lastStreakFreezeUsedAt: string | null;
   lastActiveDate: string | null;
+  weekKey: string | null;
+  monthKey: string | null;
+  cheeredDate: string | null;
   hearts: number;
   maxHearts: number;
   lastHeartRefillAt: number;
@@ -54,6 +73,7 @@ export interface RacoStore extends RacoPersistedState {
   // Transient UI state (excluded from persistence via partialize).
   isLoading: boolean;
   lastError: string | null;
+  hasHydrated: boolean;
 
   setLanguage: (language: SupportedLanguage) => void;
   setPreferredVisualMode: (mode: VisualMode) => void;
@@ -66,17 +86,30 @@ export interface RacoStore extends RacoPersistedState {
   clearCache: () => void;
   setLoading: (loading: boolean) => void;
   setLastError: (error: string | null) => void;
+  setHasHydrated: (hydrated: boolean) => void;
+  setCheeredToday: () => void;
+  setLearnerName: (name: string) => void;
   resetProgress: () => void;
 }
 
 function createInitialPersistedState(): RacoPersistedState {
+  const now = new Date();
   return {
+    learnerId: createLearnerId(),
+    learnerName: "You",
     xp: 0,
     dailyXp: 0,
+    weeklyXp: 0,
+    monthlyXp: 0,
     dailyGoalXp: 50,
     streakDays: 0,
+    bestStreakDays: 0,
     streakFreezes: 1,
+    lastStreakFreezeUsedAt: null,
     lastActiveDate: null,
+    weekKey: toWeekKey(now),
+    monthKey: toMonthKey(now),
+    cheeredDate: null,
     hearts: 5,
     maxHearts: 5,
     lastHeartRefillAt: Date.now(),
@@ -98,6 +131,7 @@ export const useRacoStore = create<RacoStore>()(
       ...createInitialPersistedState(),
       isLoading: false,
       lastError: null,
+      hasHydrated: false,
 
       setLanguage: (language) => set({ language }),
 
@@ -112,10 +146,18 @@ export const useRacoStore = create<RacoStore>()(
         set({
           xp: result.xp,
           dailyXp: result.dailyXp,
+          weeklyXp: result.weeklyXp,
+          monthlyXp: result.monthlyXp,
           dailyGoalXp: result.dailyGoalXp,
           streakDays: result.streakDays,
+          bestStreakDays: result.bestStreakDays,
           streakFreezes: result.streakFreezes,
+          lastStreakFreezeUsedAt: result.streakFreezeUsed
+            ? new Date().toISOString()
+            : get().lastStreakFreezeUsedAt,
           lastActiveDate: result.lastActiveDate,
+          weekKey: result.weekKey,
+          monthKey: result.monthKey,
           hearts: result.hearts,
           maxHearts: result.maxHearts,
           lastHeartRefillAt: result.lastHeartRefillAt,
@@ -166,27 +208,50 @@ export const useRacoStore = create<RacoStore>()(
 
       setLastError: (lastError) => set({ lastError }),
 
+      setHasHydrated: (hasHydrated) => set({ hasHydrated }),
+
+      setCheeredToday: () => set({ cheeredDate: toDayKey(new Date()) }),
+
+      setLearnerName: (learnerName) =>
+        set({ learnerName: learnerName.trim().slice(0, 40) || "You" }),
+
       resetProgress: () =>
         set({
           ...createInitialPersistedState(),
+          learnerId: get().learnerId,
+          learnerName: get().learnerName,
+          cheeredDate: get().cheeredDate,
           language: get().language,
           preferredVisualMode: get().preferredVisualMode,
           themePreference: get().themePreference,
           backendBaseUrl: get().backendBaseUrl,
           isLoading: false,
           lastError: null,
+          hasHydrated: get().hasHydrated,
         }),
     }),
     {
       name: "raco-store-v1",
       storage: createJSONStorage(() => AsyncStorage),
+      onRehydrateStorage: () => (state) => {
+        state?.setHasHydrated(true);
+      },
       partialize: (state): RacoPersistedState => ({
+        learnerId: state.learnerId,
+        learnerName: state.learnerName,
         xp: state.xp,
         dailyXp: state.dailyXp,
+        weeklyXp: state.weeklyXp,
+        monthlyXp: state.monthlyXp,
         dailyGoalXp: state.dailyGoalXp,
         streakDays: state.streakDays,
+        bestStreakDays: state.bestStreakDays,
         streakFreezes: state.streakFreezes,
+        lastStreakFreezeUsedAt: state.lastStreakFreezeUsedAt,
         lastActiveDate: state.lastActiveDate,
+        weekKey: state.weekKey,
+        monthKey: state.monthKey,
+        cheeredDate: state.cheeredDate,
         hearts: state.hearts,
         maxHearts: state.maxHearts,
         lastHeartRefillAt: state.lastHeartRefillAt,

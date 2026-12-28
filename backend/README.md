@@ -1,6 +1,6 @@
 # Raco Backend
 
-Stateless Cloudflare Worker (TypeScript) proxying Sarvam AI APIs for the Raco Android app.
+Stateless Cloudflare Worker (TypeScript) proxying Sarvam AI APIs for the Raco app.
 
 ## Setup
 
@@ -10,7 +10,14 @@ npm install
 cp .dev.vars.example .dev.vars
 ```
 
-Set `SARVAM_API_KEY` in `backend/.dev.vars` (gitignored). Never commit real keys.
+Environment variables (`backend/.dev.vars`, gitignored — never commit real keys):
+
+| Variable | Purpose |
+| --- | --- |
+| `SARVAM_API_KEY` | Sarvam AI subscription key (required when `MOCK_SARVAM` is not `"true"`) |
+| `API_SHARED_SECRET` | Optional shared secret required via `X-Raco-Secret` header on all `POST` routes (bypassed when `MOCK_SARVAM=true`) |
+| `MOCK_SARVAM` | Set `"true"` for zero-credit deterministic local responses |
+| `KILL_SWITCH` | Set `"true"` to pause all `POST` routes with `503` (keeps `/api/health` at `200`) |
 
 ## Run Locally (LAN)
 
@@ -32,40 +39,42 @@ npm run typecheck
 npm run deploy
 ```
 
+## Rate Limits
+
+Best-effort per-isolate hourly limits (keyed by `CF-Connecting-IP` + route; bypassed when `MOCK_SARVAM=true`):
+
+| Route | Limit / hour |
+| --- | --- |
+| `POST /api/grade` | `30` |
+| `POST /api/hint` | `15` |
+| `POST /api/transcribe` | `10` |
+| `POST /api/speak` | `20` |
+
 ## Endpoints
 
-All endpoints accept `POST` only (plus `OPTIONS` for CORS) and return minimal JSON.
+### `GET /api/health`
+
+Returns `{ "ok": true }`. Exempt from `KILL_SWITCH`, rate limiting, and `API_SHARED_SECRET`.
 
 ### `POST /api/grade`
 
-Forwards to Sarvam Prism (`sarvam-prism`) via `POST https://api.sarvam.ai/v2/systemone` for calibrated probability grading (zero output tokens billed).
+Forwards to Sarvam Prism (`sarvam-prism`) via `POST https://api.sarvam.ai/v2/systemone`.
 
-**Request:**
-
-```json
-{
-  "hintSeed": "Time complexity of binary search on a sorted array",
-  "answer": "O(log n)",
-  "prismOptions": {
-    "correct": "States O(log n) logarithmic time complexity",
-    "partial": "Mentions halving or logs but misses exact notation",
-    "wrong": "States O(n), O(1), O(n^2), or unrelated answer"
-  }
-}
-```
-
-- `answer` max length: `240` characters.
-- `prismOptions`: `2`–`255` non-empty label descriptions.
+- `hintSeed`: non-empty string, max `400` chars.
+- `answer`: non-empty string, max `240` chars.
+- `prismOptions`: `2`–`10` entries, each value non-empty string, max `240` chars.
 
 **Response:**
 
 ```json
 {
-  "choice": "correct",
+  "understanding": "got_it",
+  "needsVisualReview": false,
+  "nextDifficulty": 2,
+  "choice": "got_it",
   "probabilities": {
-    "correct": 0.94,
-    "partial": 0.04,
-    "wrong": 0.02
+    "got_it": 0.85,
+    "partial": 0.15
   }
 }
 ```
@@ -75,22 +84,12 @@ Forwards to Sarvam Prism (`sarvam-prism`) via `POST https://api.sarvam.ai/v2/sys
 Forwards to `sarvam-105b-conversations` via `POST https://api.sarvam.ai/v2/chat/completions`.
 
 - Static system prompt is kept at `messages[0]` for prefix caching.
-- Reasoning is off (native to `sarvam-105b-conversations`).
-- Output capped at `max_tokens: 140`.
-
-**Request:**
-
-```json
-{
-  "lessonId": "bs-01",
-  "language": "hinglish",
-  "hintSeed": "Time complexity of binary search on a sorted array",
-  "userAttempt": "O(n) kyuki loop chalta hai"
-}
-```
-
+- Output capped at `max_tokens: 120`.
+- `lessonId`: non-empty string.
 - `language`: `"en" | "hi" | "ta" | "hinglish" | "tanglish"`.
-- `userAttempt` max length: `500` characters.
+- `mode`: `"hint" | "analogy"` (defaults to `"hint"`).
+- `hintSeed`: non-empty string, max `400` chars.
+- `userAttempt`: string, max `240` chars.
 
 **Response:**
 
@@ -105,7 +104,7 @@ Forwards to `sarvam-105b-conversations` via `POST https://api.sarvam.ai/v2/chat/
 Forwards `multipart/form-data` audio to `saaras:v4` via `POST https://api.sarvam.ai/speech-to-text` with `mode="codemix"`.
 
 - Field name: `file` (non-empty).
-- Max file size: `2 MB`.
+- Max file size: `1 MB` (plus `64 KB` multipart overhead check on `Content-Length`).
 
 **Response:**
 
@@ -115,45 +114,33 @@ Forwards `multipart/form-data` audio to `saaras:v4` via `POST https://api.sarvam
 }
 ```
 
-## Smoke Tests
+### `POST /api/speak`
 
-```bash
-# 1. Grade
-curl -X POST http://127.0.0.1:8788/api/grade \
-  -H "Content-Type: application/json" \
-  -d '{
-    "hintSeed": "Time complexity of binary search on a sorted array",
-    "answer": "O(log n)",
-    "prismOptions": {
-      "correct": "States O(log n) logarithmic time complexity",
-      "partial": "Mentions halving or logs but misses exact notation",
-      "wrong": "States O(n), O(1), O(n^2), or unrelated answer"
-    }
-  }'
+Forwards to `bulbul:v4-flash` via `POST https://api.sarvam.ai/text-to-speech`.
 
-# 2. Hint
-curl -X POST http://127.0.0.1:8788/api/hint \
-  -H "Content-Type: application/json" \
-  -d '{
-    "lessonId": "bs-01",
-    "language": "hinglish",
-    "hintSeed": "Time complexity of binary search on a sorted array",
-    "userAttempt": "O(n) kyuki loop chalta hai"
-  }'
+- `text`: non-empty string, max `240` chars.
+- `language`: `"en" | "hi" | "ta" | "hinglish" | "tanglish"`.
 
-# 3. Transcribe
-curl -X POST http://127.0.0.1:8788/api/transcribe \
-  -F "file=@sample.wav"
+**Response:**
+
+```json
+{
+  "audioBase64": "...",
+  "mimeType": "audio/wav"
+}
 ```
 
 ## Error Codes
 
 | Status | Meaning |
 | --- | --- |
-| `400` | Invalid JSON, missing/invalid fields, or `answer` > 240 chars |
+| `400` | Invalid JSON, missing/invalid fields, or field length/count exceeded |
+| `401` | Missing or invalid `X-Raco-Secret` header (when `API_SHARED_SECRET` is set and `MOCK_SARVAM` is not `"true"`) |
 | `404` | Unknown route |
-| `405` | Non-`POST` method |
-| `413` | Audio upload exceeds 2 MB |
+| `405` | Unsupported HTTP method |
+| `413` | Audio upload exceeds `1 MB` |
+| `429` | Per-isolate hourly rate limit exceeded |
 | `500` | Missing `SARVAM_API_KEY` |
-| `502` | Upstream API error or invalid response |
-| `504` | Upstream timeout (`AbortSignal.timeout`: 10s grade, 15s hint, 20s transcribe) |
+| `502` | Upstream API error or invalid/incomplete response |
+| `503` | `KILL_SWITCH` enabled |
+| `504` | Upstream timeout (`AbortSignal.timeout`: 10s grade, 15s hint/speak, 20s transcribe) |

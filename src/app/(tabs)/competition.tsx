@@ -1,62 +1,117 @@
-import { useMemo, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useEffect, useMemo, useState } from "react";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
+import { useResponsive } from "@/hooks/useResponsive";
+import { toMonthKey, toWeekKey } from "@/services/lessonEngine";
+import {
+  fetchLeaderboard,
+  submitLeaderboardScore,
+  type LeaderboardEntryDto,
+} from "@/services/sarvamClient";
 import { useRacoStore } from "@/store/useRacoStore";
 import { useRacoTheme } from "@/theme/tokens";
 
 type StandingPeriod = "weekly" | "monthly";
 
-interface Competitor {
+interface StandingRow {
   id: string;
   name: string;
   initial: string;
   xp: number;
   streak: number;
-  isYou?: boolean;
+  isYou: boolean;
 }
-
-const WEEKLY_PEERS: Omit<Competitor, "isYou">[] = [
-  { id: "p1", name: "Maya", initial: "M", xp: 1680, streak: 12 },
-  { id: "p2", name: "Arjun", initial: "A", xp: 1420, streak: 8 },
-  { id: "p3", name: "Priya", initial: "P", xp: 1310, streak: 10 },
-  { id: "p4", name: "Devansh", initial: "D", xp: 1105, streak: 5 },
-  { id: "p5", name: "Sana", initial: "S", xp: 980, streak: 9 },
-];
-
-const MONTHLY_PEERS: Omit<Competitor, "isYou">[] = [
-  { id: "m1", name: "Maya", initial: "M", xp: 5420, streak: 12 },
-  { id: "m2", name: "Arjun", initial: "A", xp: 4880, streak: 8 },
-  { id: "m3", name: "Priya", initial: "P", xp: 4120, streak: 10 },
-  { id: "m4", name: "Devansh", initial: "D", xp: 3150, streak: 5 },
-  { id: "m5", name: "Sana", initial: "S", xp: 2490, streak: 9 },
-];
 
 export default function CompetitionScreen() {
   const theme = useRacoTheme();
   const { colors } = theme;
+  const { contentMaxWidth } = useResponsive();
   const [period, setPeriod] = useState<StandingPeriod>("weekly");
+  const [remoteEntries, setRemoteEntries] = useState<LeaderboardEntryDto[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [syncError, setSyncError] = useState<string | null>(null);
 
-  const xp = useRacoStore((s) => s.xp);
-  const dailyXp = useRacoStore((s) => s.dailyXp);
+  const learnerId = useRacoStore((s) => s.learnerId);
+  const learnerName = useRacoStore((s) => s.learnerName);
+  const weeklyXp = useRacoStore((s) => s.weeklyXp);
+  const monthlyXp = useRacoStore((s) => s.monthlyXp);
+  const weekKey = useRacoStore((s) => s.weekKey);
+  const monthKey = useRacoStore((s) => s.monthKey);
   const streakDays = useRacoStore((s) => s.streakDays);
 
-  const standings = useMemo(() => {
-    const base = period === "weekly" ? WEEKLY_PEERS : MONTHLY_PEERS;
-    const youXp = period === "weekly" ? Math.max(xp, dailyXp) : xp;
-    const merged: Competitor[] = [
-      ...base,
-      { id: "you", name: "You", initial: "🦝", xp: youXp, streak: streakDays, isYou: true },
-    ];
-    return merged.sort((a, b) => b.xp - a.xp);
-  }, [period, xp, dailyXp, streakDays]);
+  const currentWeek = toWeekKey(new Date());
+  const currentMonth = toMonthKey(new Date());
+  const effectiveWeeklyXp = weekKey === currentWeek ? weeklyXp : 0;
+  const effectiveMonthlyXp = monthKey === currentMonth ? monthlyXp : 0;
+
+  // Submit score only when learner metrics actually change (never on period tab toggle).
+  useEffect(() => {
+    void submitLeaderboardScore({
+      userId: learnerId,
+      displayName: learnerName,
+      weeklyXp: effectiveWeeklyXp,
+      monthlyXp: effectiveMonthlyXp,
+      streakDays,
+    });
+  }, [learnerId, learnerName, effectiveWeeklyXp, effectiveMonthlyXp, streakDays]);
+
+  useEffect(() => {
+    let active = true;
+
+    async function load() {
+      setLoading(true);
+      setSyncError(null);
+      const res = await fetchLeaderboard(period);
+      if (!active) return;
+
+      if (res.ok) {
+        setRemoteEntries(res.data.entries);
+      } else {
+        setSyncError(res.error.message);
+      }
+      setLoading(false);
+    }
+
+    load();
+    return () => {
+      active = false;
+    };
+  }, [period]);
+
+  const standings = useMemo<StandingRow[]>(() => {
+    const youXp = period === "weekly" ? effectiveWeeklyXp : effectiveMonthlyXp;
+    const youRow: StandingRow = {
+      id: learnerId,
+      name: learnerName,
+      initial: "🦝",
+      xp: youXp,
+      streak: streakDays,
+      isYou: true,
+    };
+
+    const byId = new Map<string, StandingRow>();
+    for (const e of remoteEntries) {
+      byId.set(e.userId, {
+        id: e.userId,
+        name: e.userId === learnerId ? learnerName : e.displayName,
+        initial: e.userId === learnerId ? "🦝" : e.displayName.charAt(0).toUpperCase() || "?",
+        xp: period === "weekly" ? e.weeklyXp : e.monthlyXp,
+        streak: e.streakDays,
+        isYou: e.userId === learnerId,
+      });
+    }
+    byId.set(learnerId, youRow);
+
+    return Array.from(byId.values()).sort((a, b) => b.xp - a.xp);
+  }, [remoteEntries, period, learnerId, learnerName, effectiveWeeklyXp, effectiveMonthlyXp, streakDays]);
 
   const top3 = standings.slice(0, 3);
   const rest = standings.slice(3);
 
   return (
     <SafeAreaView edges={["top"]} style={[styles.safe, { backgroundColor: colors.canvas }]}>
-      <View style={styles.header}>
+      <View style={[styles.header, { maxWidth: contentMaxWidth }]}>
         <Text style={[styles.title, { color: colors.text }]}>Compete</Text>
         <View
           style={[
@@ -65,14 +120,17 @@ export default function CompetitionScreen() {
           ]}
         >
           <Text style={styles.streakIcon}>🔥</Text>
-          <Text style={[styles.streakText, { color: theme.isDark ? "#FFE484" : "#5C4000" }]}>
+          <Text style={[styles.streakText, { color: colors.amberText }]}>
             {streakDays}d
           </Text>
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        {/* Chunky Pill Toggle: Weekly | Monthly */}
+      <ScrollView
+        contentContainerStyle={[styles.content, { maxWidth: contentMaxWidth }]}
+        showsVerticalScrollIndicator={false}
+      >
+        {/* Period Toggle: Weekly | Monthly */}
         <View
           style={[
             styles.toggleWrap,
@@ -85,6 +143,9 @@ export default function CompetitionScreen() {
               <Pressable
                 key={tab}
                 onPress={() => setPeriod(tab)}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+                accessibilityLabel={tab === "weekly" ? "Weekly standings" : "Monthly standings"}
                 style={[
                   styles.toggleBtn,
                   active && {
@@ -98,53 +159,49 @@ export default function CompetitionScreen() {
                 <Text
                   style={[
                     styles.toggleText,
-                    { color: active ? "#002336" : colors.textSecondary },
+                    { color: active ? colors.textOnAccent : colors.textSecondary },
                   ]}
                 >
-                  {tab === "weekly" ? "WEEKLY" : "MONTHLY"}
+                  {tab === "weekly" ? "Weekly" : "Monthly"}
                 </Text>
               </Pressable>
             );
           })}
         </View>
 
-        {/* Emerald League Shield Header */}
+        {/* Period Summary Header */}
         <View
           style={[
             styles.leagueCard,
-            { backgroundColor: colors.accentSoft, borderColor: colors.accentBorder },
+            { backgroundColor: colors.surface, borderColor: colors.border },
           ]}
         >
-          <View pointerEvents="none" style={styles.shine} />
-          <View
-            style={[
-              styles.shieldBox,
-              { backgroundColor: colors.amber, borderColor: colors.amberBorder },
-            ]}
-          >
-            <Text style={styles.shieldEmoji}>🛡️</Text>
-          </View>
           <View style={styles.leagueMeta}>
-            <Text
-              style={[
-                styles.leagueTitle,
-                { color: theme.isDark ? "#BCE8FF" : "#00466B" },
-              ]}
-            >
-              Emerald League
+            <Text style={[styles.leagueTitle, { color: colors.text }]}>
+              {period === "weekly" ? "This week" : "This month"}
             </Text>
-            <Text
-              style={[
-                styles.leagueSub,
-                { color: theme.isDark ? "#BCE8FF" : "#00466B" },
-              ]}
-            >
-              Top 5 advance · 2d left
+            <Text style={[styles.leagueSub, { color: colors.textSecondary }]}>
+              Your {period} score: {(period === "weekly" ? effectiveWeeklyXp : effectiveMonthlyXp).toLocaleString()} XP
             </Text>
           </View>
         </View>
 
-        {/* Top 3 Podium (#2 Silver, #1 Gold elevated, #3 Bronze) */}
+        {loading ? (
+          <ActivityIndicator color={colors.accent} size="small" />
+        ) : syncError ? (
+          <View
+            style={[
+              styles.statusCard,
+              { backgroundColor: colors.surfaceMuted, borderColor: colors.border },
+            ]}
+          >
+            <Text style={[styles.statusText, { color: colors.textSecondary }]}>
+              Standings sync when you reconnect. Showing your local {period} XP.
+            </Text>
+          </View>
+        ) : null}
+
+        {/* Top Podium */}
         <View style={styles.podiumRow}>
           {top3[1] ? (
             <View
@@ -187,17 +244,17 @@ export default function CompetitionScreen() {
                   { backgroundColor: colors.amber, borderColor: colors.amberBorder },
                 ]}
               >
-                <Text style={[styles.podInitialGold, { color: "#5C4000" }]}>
+                <Text style={[styles.podInitialGold, { color: colors.map.goldBtnText }]}>
                   {top3[0].initial}
                 </Text>
               </View>
               <Text
-                style={[styles.podName, { color: theme.isDark ? "#FFE484" : "#5C4000" }]}
+                style={[styles.podName, { color: colors.amberText }]}
                 numberOfLines={1}
               >
                 {top3[0].name}
               </Text>
-              <Text style={[styles.podXp, { color: theme.isDark ? "#FFE484" : "#5C4000" }]}>
+              <Text style={[styles.podXp, { color: colors.amberText }]}>
                 {top3[0].xp.toLocaleString()} XP
               </Text>
             </View>
@@ -216,12 +273,12 @@ export default function CompetitionScreen() {
                   { backgroundColor: colors.coralSoft, borderColor: colors.coralBorder },
                 ]}
               >
-                <Text style={[styles.podInitial, { color: theme.isDark ? "#FFD6D6" : "#7A0000" }]}>
+                <Text style={[styles.podInitial, { color: colors.coralText }]}>
                   {top3[2].initial}
                 </Text>
               </View>
               <View style={[styles.rankTag, { backgroundColor: colors.coralSoft, borderColor: colors.coralBorder }]}>
-                <Text style={[styles.rankTagText, { color: theme.isDark ? "#FFD6D6" : "#7A0000" }]}>
+                <Text style={[styles.rankTagText, { color: colors.coralText }]}>
                   #3
                 </Text>
               </View>
@@ -236,58 +293,60 @@ export default function CompetitionScreen() {
         </View>
 
         {/* Remaining Leaderboard Rows */}
-        <View style={styles.list}>
-          {rest.map((row, idx) => {
-            const rank = idx + 4;
-            return (
-              <View
-                key={row.id}
-                style={[
-                  styles.row,
-                  {
-                    backgroundColor: row.isYou ? colors.accentSoft : colors.surface,
-                    borderColor: row.isYou ? colors.accent : colors.border,
-                    borderBottomWidth: row.isYou ? 5 : 4,
-                  },
-                ]}
-              >
-                <Text style={[styles.rowRank, { color: row.isYou ? colors.text : colors.textSecondary }]}>
-                  {rank}
-                </Text>
+        {rest.length > 0 ? (
+          <View style={styles.list}>
+            {rest.map((row, idx) => {
+              const rank = idx + 4;
+              return (
                 <View
+                  key={row.id}
                   style={[
-                    styles.rowAvatar,
+                    styles.row,
                     {
-                      backgroundColor: row.isYou ? colors.surface : colors.emeraldSoft,
-                      borderColor: row.isYou ? colors.accentBorder : colors.emeraldBorder,
+                      backgroundColor: row.isYou ? colors.accentSoft : colors.surface,
+                      borderColor: row.isYou ? colors.accent : colors.border,
+                      borderBottomWidth: row.isYou ? 5 : 4,
                     },
                   ]}
                 >
-                  <Text style={styles.rowInitial}>{row.initial}</Text>
-                </View>
-                <View style={styles.rowMeta}>
-                  <Text style={[styles.rowName, { color: colors.text }]}>
-                    {row.isYou ? "You" : row.name}
+                  <Text style={[styles.rowRank, { color: row.isYou ? colors.text : colors.textSecondary }]}>
+                    {rank}
                   </Text>
-                  <Text style={[styles.rowStreak, { color: colors.textSecondary }]}>
-                    🔥 {row.streak}d streak
+                  <View
+                    style={[
+                      styles.rowAvatar,
+                      {
+                        backgroundColor: row.isYou ? colors.surface : colors.emeraldSoft,
+                        borderColor: row.isYou ? colors.accentBorder : colors.emeraldBorder,
+                      },
+                    ]}
+                  >
+                    <Text style={styles.rowInitial}>{row.initial}</Text>
+                  </View>
+                  <View style={styles.rowMeta}>
+                    <Text style={[styles.rowName, { color: colors.text }]}>{row.name}</Text>
+                    <Text style={[styles.rowStreak, { color: colors.textSecondary }]}>
+                      🔥 {row.streak}d streak
+                    </Text>
+                  </View>
+                  <Text style={[styles.rowXp, { color: colors.text }]}>
+                    {row.xp.toLocaleString()} XP
                   </Text>
                 </View>
-                <Text style={[styles.rowXp, { color: colors.text }]}>
-                  {row.xp.toLocaleString()} XP
-                </Text>
-              </View>
-            );
-          })}
-        </View>
+              );
+            })}
+          </View>
+        ) : null}
       </ScrollView>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1 },
+  safe: { flex: 1, overflow: "hidden" },
   header: {
+    width: "100%",
+    alignSelf: "center",
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
@@ -307,7 +366,13 @@ const styles = StyleSheet.create({
   },
   streakIcon: { fontSize: 14 },
   streakText: { fontSize: 15, fontWeight: "800", fontVariant: ["tabular-nums"] },
-  content: { paddingHorizontal: 16, paddingBottom: 32, gap: 16 },
+  content: {
+    width: "100%",
+    alignSelf: "center",
+    paddingHorizontal: 16,
+    paddingBottom: 32,
+    gap: 16,
+  },
   toggleWrap: {
     flexDirection: "row",
     borderWidth: 2,
@@ -326,20 +391,9 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 14,
-    borderWidth: 2,
-    borderBottomWidth: 6,
-    borderRadius: 28,
+    borderWidth: 1.5,
+    borderRadius: 18,
     padding: 16,
-    overflow: "hidden",
-  },
-  shine: {
-    position: "absolute",
-    top: 8,
-    left: 20,
-    width: 64,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: "rgba(255,255,255,0.45)",
   },
   shieldBox: {
     width: 56,
@@ -354,16 +408,23 @@ const styles = StyleSheet.create({
   leagueMeta: { flex: 1 },
   leagueTitle: { fontSize: 20, fontWeight: "800" },
   leagueSub: { fontSize: 13, fontWeight: "700", opacity: 0.9 },
+  statusCard: {
+    borderWidth: 2,
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  statusText: { fontSize: 12.5, fontWeight: "700", textAlign: "center" },
   podiumRow: {
     flexDirection: "row",
     alignItems: "flex-end",
+    justifyContent: "center",
     gap: 8,
   },
   podiumCard: {
     flex: 1,
-    borderWidth: 2,
-    borderBottomWidth: 5,
-    borderRadius: 22,
+    borderWidth: 1.5,
+    borderRadius: 18,
     paddingVertical: 12,
     paddingHorizontal: 6,
     alignItems: "center",
@@ -371,9 +432,9 @@ const styles = StyleSheet.create({
   },
   podiumCardGold: {
     flex: 1.08,
+    maxWidth: 220,
     borderWidth: 2,
-    borderBottomWidth: 6,
-    borderRadius: 26,
+    borderRadius: 20,
     paddingVertical: 14,
     paddingHorizontal: 6,
     alignItems: "center",

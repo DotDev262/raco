@@ -1,55 +1,102 @@
-import { useState } from "react";
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useEffect, useMemo, useState } from "react";
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
+import { SnapshotShareModal } from "@/components/SnapshotShareModal";
 import { ALL_DRILLS } from "@/data";
+import { useResponsive } from "@/hooks/useResponsive";
+import { toDayKey } from "@/services/lessonEngine";
+import {
+  fetchCohortState,
+  sendCohortCheer,
+  type CohortActivityDto,
+} from "@/services/sarvamClient";
 import { useRacoStore } from "@/store/useRacoStore";
 import { useRacoTheme } from "@/theme/tokens";
 
-const ACTIVITY_FEED = [
-  {
-    id: "f1",
-    icon: "💻",
-    tone: "emerald" as const,
-    text: "Maya cleared Shell Pipelines boss node without losing a heart.",
-    time: "18m ago",
-  },
-  {
-    id: "f2",
-    icon: "🔥",
-    tone: "amber" as const,
-    text: "Priya reached a 14-day coding streak.",
-    time: "2h ago",
-  },
-  {
-    id: "f3",
-    icon: "❤️",
-    tone: "coral" as const,
-    text: "Arjun recovered Sliding Window from weak queue.",
-    time: "4h ago",
-  },
-];
+function formatRelativeTime(iso: string): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
+  if (diffSec < 60) return "just now";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86_400) return `${Math.floor(diffSec / 3600)}h ago`;
+  return `${Math.floor(diffSec / 86_400)}d ago`;
+}
 
 export default function SocialsScreen() {
   const theme = useRacoTheme();
   const { colors } = theme;
-  const [cheered, setCheered] = useState(false);
+  const { contentMaxWidth } = useResponsive();
+  const [snapshotOpen, setSnapshotOpen] = useState(false);
+  const [cheers, setCheers] = useState(0);
+  const [activities, setActivities] = useState<CohortActivityDto[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [cheering, setCheering] = useState(false);
 
-  const streakDays = useRacoStore((s) => s.streakDays);
+  const learnerId = useRacoStore((s) => s.learnerId);
+  const learnerName = useRacoStore((s) => s.learnerName);
+  const xp = useRacoStore((s) => s.xp);
+  const bestStreakDays = useRacoStore((s) => s.bestStreakDays);
   const completedDrillIds = useRacoStore((s) => s.completedDrillIds);
-  const weakQueue = useRacoStore((s) => s.weakQueue);
+  const mastery = useRacoStore((s) => s.mastery);
+  const cheeredDate = useRacoStore((s) => s.cheeredDate);
+  const setCheeredToday = useRacoStore((s) => s.setCheeredToday);
   const language = useRacoStore((s) => s.language);
 
-  const recoveryRate =
-    completedDrillIds.length + weakQueue.length === 0
-      ? 100
-      : Math.round(
-          (completedDrillIds.length / (completedDrillIds.length + weakQueue.length)) * 100,
-        );
+  const todayKey = toDayKey(new Date());
+  const cheeredToday = cheeredDate === todayKey;
+
+  useEffect(() => {
+    let active = true;
+    fetchCohortState().then((res) => {
+      if (!active) return;
+      if (res.ok) {
+        setCheers(res.data.cheers);
+        setActivities(res.data.activities);
+      } else {
+        setSyncError(res.error.message);
+      }
+      setLoading(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Compute recovery/accuracy strictly when at least 1 real attempt exists.
+  const { hasAttempts, recoveryRate } = useMemo(() => {
+    let attempts = 0;
+    let wrongs = 0;
+    for (const m of Object.values(mastery)) {
+      attempts += m.attempts;
+      wrongs += m.wrongCount;
+    }
+    if (attempts === 0) {
+      return { hasAttempts: false, recoveryRate: 0 };
+    }
+    const accuracy = Math.round(((attempts - wrongs) / attempts) * 100);
+    return { hasAttempts: true, recoveryRate: Math.max(0, Math.min(100, accuracy)) };
+  }, [mastery]);
+
+  const handleCheer = async () => {
+    if (cheeredToday || cheering) return;
+    setCheering(true);
+    setSyncError(null);
+
+    const res = await sendCohortCheer({ userId: learnerId, displayName: learnerName });
+    if (res.ok) {
+      setCheeredToday();
+      setCheers(res.data.cheers);
+      setActivities(res.data.activities);
+    } else {
+      setSyncError(res.error.message);
+    }
+    setCheering(false);
+  };
 
   return (
     <SafeAreaView edges={["top"]} style={[styles.safe, { backgroundColor: colors.canvas }]}>
-      <View style={styles.header}>
+      <View style={[styles.header, { maxWidth: contentMaxWidth }]}>
         <Text style={[styles.title, { color: colors.text }]}>Socials</Text>
         <View
           style={[
@@ -57,77 +104,52 @@ export default function SocialsScreen() {
             { backgroundColor: colors.accentSoft, borderColor: colors.violetBorder },
           ]}
         >
-          <Text style={[styles.cohortPillText, { color: theme.isDark ? "#BCE8FF" : "#00466B" }]}>
-            Fall DSA Cohort
+          <Text style={[styles.cohortPillText, { color: colors.accentText }]}>
+            {cheers} {cheers === 1 ? "cheer" : "cheers"}
           </Text>
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        {/* Cohort Streak Squad Card with Overlapping Avatars + Cheer */}
+      <ScrollView
+        contentContainerStyle={[styles.content, { maxWidth: contentMaxWidth }]}
+        showsVerticalScrollIndicator={false}
+      >
+        {/* Streak Squad Card */}
         <View
           style={[
             styles.squadCard,
             { backgroundColor: colors.surface, borderColor: colors.violetBorder },
           ]}
         >
-          <View style={styles.squadTop}>
-            <View style={styles.avatarStack}>
-              {[
-                { label: "🦝", bg: colors.surface, ring: colors.emerald },
-                { label: "M", bg: colors.amber, ring: colors.surface },
-                { label: "P", bg: colors.accent, ring: colors.surface },
-                { label: "A", bg: colors.violet, ring: colors.surface },
-              ].map((av, idx) => (
-                <View
-                  key={idx}
-                  style={[
-                    styles.stackAvatar,
-                    {
-                      backgroundColor: av.bg,
-                      borderColor: av.ring,
-                      marginLeft: idx === 0 ? 0 : -12,
-                      zIndex: 4 - idx,
-                    },
-                  ]}
-                >
-                  <Text style={styles.stackText}>{av.label}</Text>
-                </View>
-              ))}
-            </View>
-            <View
-              style={[
-                styles.activeBadge,
-                { backgroundColor: colors.amberSoft, borderColor: colors.amberBorder },
-              ]}
-            >
-              <Text style={[styles.activeText, { color: theme.isDark ? "#FFE484" : "#5C4000" }]}>
-                👋 4 Active
-              </Text>
-            </View>
-          </View>
-
           <View style={styles.squadBottom}>
             <View style={styles.squadMeta}>
               <Text style={[styles.squadTitle, { color: colors.text }]}>Cohort Streak Squad</Text>
               <Text style={[styles.squadSub, { color: colors.textSecondary }]}>
-                Send a streak high-five to keep everyone going!
+                {cheeredToday
+                  ? "Cheer saved for today. Come back tomorrow!"
+                  : "Send a daily streak high-five to the cohort."}
               </Text>
             </View>
             <Pressable
-              onPress={() => setCheered(true)}
+              disabled={cheeredToday || cheering}
+              onPress={handleCheer}
+              accessibilityRole="button"
+              accessibilityLabel={cheeredToday ? "Cheer already sent today" : "Send daily streak cheer"}
+              accessibilityState={{ disabled: cheeredToday || cheering }}
               style={({ pressed }) => [
                 styles.cheerBtn,
                 {
-                  backgroundColor: cheered ? colors.emerald : colors.amber,
-                  borderColor: cheered ? colors.emeraldBorder : colors.amberBorder,
-                  borderBottomWidth: pressed ? 2 : 4,
-                  transform: [{ translateY: pressed ? 2 : 0 }],
+                  backgroundColor: cheeredToday ? colors.emerald : colors.amber,
+                  borderColor: cheeredToday ? colors.emeraldBorder : colors.amberBorder,
+                  borderBottomWidth: pressed && !cheeredToday ? 2 : 4,
+                  transform: [{ translateY: pressed && !cheeredToday ? 2 : 0 }],
+                  opacity: cheering ? 0.7 : 1,
                 },
+                Platform.OS === "web" && !cheeredToday && styles.pointer,
               ]}
             >
-              <Text style={[styles.cheerText, { color: cheered ? "#0B2000" : "#5C4000" }]}>
-                {cheered ? "✓ SENT" : "🙌 CHEER"}
+              <Text style={[styles.cheerText, { color: cheeredToday ? colors.textOnAccent : colors.map.goldBtnText }]}>
+                {cheeredToday ? "Sent today" : "Send cheer"}
               </Text>
             </Pressable>
           </View>
@@ -137,25 +159,16 @@ export default function SocialsScreen() {
         <View
           style={[
             styles.snapshotCard,
-            { backgroundColor: colors.emeraldSoft, borderColor: colors.emeraldBorder },
+            { backgroundColor: colors.surface, borderColor: colors.border },
           ]}
         >
-          <View pointerEvents="none" style={styles.shine} />
           <View style={styles.snapHeader}>
-            <View
-              style={[
-                styles.snapMascot,
-                { backgroundColor: colors.surface, borderColor: colors.emeraldBorder },
-              ]}
-            >
-              <Text style={styles.snapEmoji}>🦝</Text>
-            </View>
             <View style={styles.snapMeta}>
-              <Text style={[styles.snapTitle, { color: theme.isDark ? "#C8F7A8" : "#1E4D00" }]}>
-                Mastery Snapshot
+              <Text style={[styles.snapTitle, { color: colors.text }]}>
+                Mastery snapshot
               </Text>
-              <Text style={[styles.snapSub, { color: theme.isDark ? "#C8F7A8" : "#1E4D00" }]}>
-                Raco Learner · {language.toUpperCase()}
+              <Text style={[styles.snapSub, { color: colors.textSecondary }]}>
+                {learnerName} ({language})
               </Text>
             </View>
           </View>
@@ -167,7 +180,7 @@ export default function SocialsScreen() {
                 { backgroundColor: colors.surface, borderColor: colors.emeraldBorder },
               ]}
             >
-              <Text style={[styles.statVal, { color: theme.isDark ? "#C8F7A8" : "#1E4D00" }]}>
+              <Text style={[styles.statVal, { color: colors.emeraldText }]}>
                 {completedDrillIds.length}/{ALL_DRILLS.length}
               </Text>
               <Text style={[styles.statLbl, { color: colors.textSecondary }]}>Drills Won</Text>
@@ -178,8 +191,8 @@ export default function SocialsScreen() {
                 { backgroundColor: colors.surface, borderColor: colors.amberBorder },
               ]}
             >
-              <Text style={[styles.statVal, { color: theme.isDark ? "#FFE484" : "#5C4000" }]}>
-                {streakDays}d
+              <Text style={[styles.statVal, { color: colors.amberText }]}>
+                {bestStreakDays}d
               </Text>
               <Text style={[styles.statLbl, { color: colors.textSecondary }]}>Best Streak</Text>
             </View>
@@ -189,20 +202,17 @@ export default function SocialsScreen() {
                 { backgroundColor: colors.surface, borderColor: colors.accentBorder },
               ]}
             >
-              <Text style={[styles.statVal, { color: theme.isDark ? "#BCE8FF" : "#00466B" }]}>
-                {recoveryRate}%
+              <Text style={[styles.statVal, { color: colors.accentText }]}>
+                {hasAttempts ? `${recoveryRate}%` : "—"}
               </Text>
-              <Text style={[styles.statLbl, { color: colors.textSecondary }]}>Recovery</Text>
+              <Text style={[styles.statLbl, { color: colors.textSecondary }]}>Accuracy</Text>
             </View>
           </View>
 
           <Pressable
-            onPress={() =>
-              Alert.alert(
-                "Snapshot ready",
-                `Cleared ${completedDrillIds.length}/${ALL_DRILLS.length} drills · ${streakDays}d streak · ${recoveryRate}% recovery.`,
-              )
-            }
+            onPress={() => setSnapshotOpen(true)}
+            accessibilityRole="button"
+            accessibilityLabel="Share mastery snapshot"
             style={({ pressed }) => [
               styles.shareBtn,
               {
@@ -211,67 +221,109 @@ export default function SocialsScreen() {
                 borderBottomWidth: pressed ? 2 : 5,
                 transform: [{ translateY: pressed ? 3 : 0 }],
               },
+              Platform.OS === "web" && styles.pointer,
             ]}
           >
-            <Text style={styles.shareText}>↗  SHARE SNAPSHOT</Text>
+            <Text style={[styles.shareText, { color: colors.textOnAccent }]}>Share snapshot</Text>
           </Pressable>
         </View>
 
         {/* Cohort Activity Feed */}
         <Text style={[styles.heading, { color: colors.text }]}>Cohort Activity</Text>
-        <View
-          style={[
-            styles.feedCard,
-            { backgroundColor: colors.surface, borderColor: colors.border },
-          ]}
-        >
-          {ACTIVITY_FEED.map((item, idx) => {
-            const bg =
-              item.tone === "emerald"
-                ? colors.emeraldSoft
-                : item.tone === "amber"
-                  ? colors.amberSoft
-                  : colors.coralSoft;
-            const brd =
-              item.tone === "emerald"
-                ? colors.emeraldBorder
-                : item.tone === "amber"
-                  ? colors.amberBorder
-                  : colors.coralBorder;
+        {loading ? (
+          <ActivityIndicator color={colors.accent} size="small" />
+        ) : syncError ? (
+          <View
+            style={[
+              styles.emptyCard,
+              { backgroundColor: colors.surfaceMuted, borderColor: colors.border },
+            ]}
+          >
+            <Text style={[styles.emptyText, { color: colors.textSecondary }]}>
+              Activity feed updates when you reconnect.
+            </Text>
+          </View>
+        ) : activities.length === 0 ? (
+          <View
+            style={[
+              styles.emptyCard,
+              { backgroundColor: colors.surface, borderColor: colors.border },
+            ]}
+          >
+            <Text style={[styles.emptyText, { color: colors.textSecondary }]}>
+              No cohort activity yet. Send a cheer above or complete a drill!
+            </Text>
+          </View>
+        ) : (
+          <View
+            style={[
+              styles.feedCard,
+              { backgroundColor: colors.surface, borderColor: colors.border },
+            ]}
+          >
+            {activities.map((item, idx) => {
+              const bg =
+                item.tone === "emerald"
+                  ? colors.emeraldSoft
+                  : item.tone === "amber"
+                    ? colors.amberSoft
+                    : colors.coralSoft;
+              const brd =
+                item.tone === "emerald"
+                  ? colors.emeraldBorder
+                  : item.tone === "amber"
+                    ? colors.amberBorder
+                    : colors.coralBorder;
 
-            return (
-              <View
-                key={item.id}
-                style={[
-                  styles.feedRow,
-                  idx < ACTIVITY_FEED.length - 1 && {
-                    borderBottomWidth: 2,
-                    borderBottomColor: colors.border,
-                    paddingBottom: 12,
-                  },
-                ]}
-              >
-                <View style={[styles.feedIconBox, { backgroundColor: bg, borderColor: brd }]}>
-                  <Text style={styles.feedEmoji}>{item.icon}</Text>
+              return (
+                <View
+                  key={item.id}
+                  style={[
+                    styles.feedRow,
+                    idx < activities.length - 1 && {
+                      borderBottomWidth: 2,
+                      borderBottomColor: colors.border,
+                      paddingBottom: 12,
+                    },
+                  ]}
+                >
+                  <View style={[styles.feedIconBox, { backgroundColor: bg, borderColor: brd }]}>
+                    <Text style={styles.feedEmoji}>{item.icon}</Text>
+                  </View>
+                  <View style={styles.feedMeta}>
+                    <Text style={[styles.feedText, { color: colors.text }]}>{item.text}</Text>
+                    <Text style={[styles.feedTime, { color: colors.textSecondary }]}>
+                      {formatRelativeTime(item.createdAt)}
+                    </Text>
+                  </View>
                 </View>
-                <View style={styles.feedMeta}>
-                  <Text style={[styles.feedText, { color: colors.text }]}>{item.text}</Text>
-                  <Text style={[styles.feedTime, { color: colors.textSecondary }]}>
-                    {item.time}
-                  </Text>
-                </View>
-              </View>
-            );
-          })}
-        </View>
+              );
+            })}
+          </View>
+        )}
       </ScrollView>
+
+      <SnapshotShareModal
+        visible={snapshotOpen}
+        onClose={() => setSnapshotOpen(false)}
+        data={{
+          completedCount: completedDrillIds.length,
+          totalCount: ALL_DRILLS.length,
+          streakDays: bestStreakDays,
+          recoveryRate: hasAttempts ? recoveryRate : null,
+          xp,
+          language,
+        }}
+      />
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1 },
+  safe: { flex: 1, overflow: "hidden" },
   header: {
+    width: "100%",
+    alignSelf: "center",
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
@@ -287,36 +339,18 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
   },
   cohortPillText: { fontSize: 12, fontWeight: "800" },
-  content: { paddingHorizontal: 16, paddingBottom: 32, gap: 18 },
+  content: {
+    width: "100%",
+    alignSelf: "center",
+    paddingHorizontal: 16,
+    paddingBottom: 32,
+    gap: 18,
+  },
   squadCard: {
-    borderWidth: 2,
-    borderBottomWidth: 6,
-    borderRadius: 28,
+    borderWidth: 1.5,
+    borderRadius: 18,
     padding: 16,
-    gap: 14,
   },
-  squadTop: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-  },
-  avatarStack: { flexDirection: "row", alignItems: "center" },
-  stackAvatar: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    borderWidth: 2.5,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  stackText: { fontSize: 16, fontWeight: "800", color: "#1E293B" },
-  activeBadge: {
-    borderWidth: 2,
-    borderRadius: 9999,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-  },
-  activeText: { fontSize: 12, fontWeight: "800" },
   squadBottom: {
     flexDirection: "row",
     alignItems: "center",
@@ -334,21 +368,10 @@ const styles = StyleSheet.create({
   },
   cheerText: { fontSize: 13, fontWeight: "800" },
   snapshotCard: {
-    borderWidth: 2,
-    borderBottomWidth: 6,
-    borderRadius: 28,
+    borderWidth: 1.5,
+    borderRadius: 20,
     padding: 16,
     gap: 14,
-    overflow: "hidden",
-  },
-  shine: {
-    position: "absolute",
-    top: 8,
-    left: 20,
-    width: 64,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: "rgba(255,255,255,0.45)",
   },
   snapHeader: { flexDirection: "row", alignItems: "center", gap: 12 },
   snapMascot: {
@@ -366,9 +389,8 @@ const styles = StyleSheet.create({
   statGrid: { flexDirection: "row", gap: 8 },
   statTile: {
     flex: 1,
-    borderWidth: 2,
-    borderBottomWidth: 4,
-    borderRadius: 18,
+    borderWidth: 1.5,
+    borderRadius: 14,
     paddingVertical: 10,
     alignItems: "center",
   },
@@ -380,12 +402,18 @@ const styles = StyleSheet.create({
     paddingVertical: 11,
     alignItems: "center",
   },
-  shareText: { color: "#0B2000", fontSize: 14, fontWeight: "800", letterSpacing: 0.4 },
+  shareText: { fontSize: 14, fontWeight: "800", letterSpacing: 0.2 },
   heading: { fontSize: 20, fontWeight: "800" },
-  feedCard: {
+  emptyCard: {
     borderWidth: 2,
-    borderBottomWidth: 5,
-    borderRadius: 24,
+    borderRadius: 18,
+    padding: 16,
+    alignItems: "center",
+  },
+  emptyText: { fontSize: 13, fontWeight: "700", textAlign: "center" },
+  feedCard: {
+    borderWidth: 1.5,
+    borderRadius: 18,
     padding: 14,
     gap: 12,
   },
@@ -402,4 +430,5 @@ const styles = StyleSheet.create({
   feedMeta: { flex: 1, gap: 2 },
   feedText: { fontSize: 14, fontWeight: "700", lineHeight: 20 },
   feedTime: { fontSize: 12, fontWeight: "800" },
+  pointer: { cursor: "pointer" as "auto" },
 });

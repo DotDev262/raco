@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
+import { useResponsive } from "@/hooks/useResponsive";
 import { checkHealth } from "@/services/sarvamClient";
 import { useRacoStore, type ThemePreference } from "@/store/useRacoStore";
 import { useRacoTheme } from "@/theme/tokens";
@@ -30,6 +31,7 @@ const VISUAL_MODES: { id: VisualMode; label: string }[] = [
 export default function MenuScreen() {
   const theme = useRacoTheme();
   const { colors } = theme;
+  const { contentMaxWidth } = useResponsive();
 
   const themePreference = useRacoStore((s) => s.themePreference);
   const setThemePreference = useRacoStore((s) => s.setThemePreference);
@@ -52,26 +54,38 @@ export default function MenuScreen() {
   const handleCheckHealth = async () => {
     setCheckingHealth(true);
     const cleaned = urlDraft.trim().replace(/\/+$/, "");
-    setBackendBaseUrl(cleaned);
     const result = await checkHealth(cleaned);
     setCheckingHealth(false);
-    setHealthState(result.ok ? "ok" : "err");
+    if (result.ok) {
+      setBackendBaseUrl(cleaned);
+      setUrlDraft(cleaned);
+      setHealthState("ok");
+    } else {
+      setHealthState("err");
+    }
   };
 
   const handleResetProgress = () => {
-    Alert.alert(
-      "Reset learning progress?",
-      "Clears XP, streak, completed drills, mastery, and weak queue. Keeps your theme, language, visual mode, and backend URL.",
-      [
-        { text: "Cancel", style: "cancel" },
-        { text: "Reset", style: "destructive", onPress: () => resetProgress() },
-      ],
-    );
+    const title = "Reset learning progress?";
+    const message =
+      "Clears XP, streak, completed drills, mastery, and weak queue. Keeps your theme, language, visual mode, and backend URL.";
+
+    if (Platform.OS === "web") {
+      if (typeof window !== "undefined" && window.confirm(`${title}\n\n${message}`)) {
+        resetProgress();
+      }
+      return;
+    }
+
+    Alert.alert(title, message, [
+      { text: "Cancel", style: "cancel" },
+      { text: "Reset", style: "destructive", onPress: () => resetProgress() },
+    ]);
   };
 
   return (
     <SafeAreaView edges={["top"]} style={[styles.safe, { backgroundColor: colors.canvas }]}>
-      <View style={styles.header}>
+      <View style={[styles.header, { maxWidth: contentMaxWidth }]}>
         <Text style={[styles.title, { color: colors.text }]}>Menu</Text>
         <View
           style={[
@@ -83,7 +97,10 @@ export default function MenuScreen() {
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        contentContainerStyle={[styles.content, { maxWidth: contentMaxWidth }]}
+        showsVerticalScrollIndicator={false}
+      >
         {/* Theme Switcher: Light | Dark | Adaptive */}
         <View
           style={[
@@ -117,7 +134,7 @@ export default function MenuScreen() {
                   <Text
                     style={[
                       styles.segmentedText,
-                      { color: active ? "#002336" : colors.textSecondary },
+                      { color: active ? colors.textOnAccent : colors.textSecondary },
                     ]}
                   >
                     {opt.icon} {opt.label}
@@ -156,7 +173,7 @@ export default function MenuScreen() {
                   <Text
                     style={[
                       styles.chipText,
-                      { color: active ? "#0B2000" : colors.text },
+                      { color: active ? colors.textOnAccent : colors.text },
                     ]}
                   >
                     {opt.label}
@@ -200,7 +217,7 @@ export default function MenuScreen() {
                   <Text
                     style={[
                       styles.segmentedText,
-                      { color: active ? "#5C4000" : colors.textSecondary },
+                      { color: active ? colors.map.goldBtnText : colors.textSecondary },
                     ]}
                   >
                     {opt.label}
@@ -219,7 +236,7 @@ export default function MenuScreen() {
           ]}
         >
           <View style={styles.urlHeader}>
-            <Text style={[styles.cardTitle, { color: colors.text }]}>Backend URL</Text>
+            <Text style={[styles.cardTitle, { color: colors.text }]}>Server address</Text>
             {healthState !== "idle" ? (
               <View
                 style={[
@@ -236,14 +253,7 @@ export default function MenuScreen() {
                   style={[
                     styles.healthText,
                     {
-                      color:
-                        healthState === "ok"
-                          ? theme.isDark
-                            ? "#C8F7A8"
-                            : "#1E4D00"
-                          : theme.isDark
-                            ? "#FFD6D6"
-                            : "#7A0000",
+                      color: healthState === "ok" ? colors.emeraldText : colors.coralText,
                     },
                   ]}
                 >
@@ -256,8 +266,10 @@ export default function MenuScreen() {
           <View style={styles.urlRow}>
             <TextInput
               value={urlDraft}
-              onChangeText={setUrlDraft}
-              onBlur={() => setBackendBaseUrl(urlDraft)}
+              onChangeText={(text) => {
+                setUrlDraft(text);
+                if (healthState !== "idle") setHealthState("idle");
+              }}
               autoCapitalize="none"
               autoCorrect={false}
               placeholder="http://127.0.0.1:8788"
@@ -285,7 +297,7 @@ export default function MenuScreen() {
                 },
               ]}
             >
-              <Text style={styles.checkBtnText}>{checkingHealth ? "..." : "CHECK"}</Text>
+              <Text style={styles.checkBtnText}>{checkingHealth ? "Checking..." : "Verify"}</Text>
             </Pressable>
           </View>
         </View>
@@ -300,6 +312,12 @@ export default function MenuScreen() {
           <Pressable
             onPress={() => {
               clearCache();
+              if (Platform.OS === "web") {
+                if (typeof window !== "undefined") {
+                  window.alert("Cache cleared. Saved hint and grade cache entries were removed.");
+                }
+                return;
+              }
               Alert.alert("Cache cleared", "Saved hint and grade cache entries were removed.");
             }}
             style={[
@@ -309,21 +327,21 @@ export default function MenuScreen() {
           >
             <View style={styles.groupLeft}>
               <Text style={styles.groupIcon}>🧹</Text>
-              <Text style={[styles.groupTitle, { color: colors.text }]}>Clear Cache</Text>
+              <Text style={[styles.groupTitle, { color: colors.text }]}>Clear saved responses</Text>
             </View>
             <Text style={[styles.groupMeta, { color: colors.textSecondary }]}>
-              {cacheCount} / 60
+              {cacheCount} saved
             </Text>
           </Pressable>
 
           <Pressable onPress={handleResetProgress} style={styles.groupRow}>
             <View style={styles.groupLeft}>
               <Text style={styles.groupIcon}>↺</Text>
-              <Text style={[styles.groupTitle, { color: theme.isDark ? "#FFD6D6" : "#7A0000" }]}>
+              <Text style={[styles.groupTitle, { color: colors.coralText }]}>
                 Reset Progress
               </Text>
             </View>
-            <Text style={[styles.groupChevron, { color: theme.isDark ? "#FFD6D6" : "#7A0000" }]}>
+            <Text style={[styles.groupChevron, { color: colors.coralText }]}>
               ›
             </Text>
           </Pressable>
@@ -334,8 +352,10 @@ export default function MenuScreen() {
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1 },
+  safe: { flex: 1, overflow: "hidden" },
   header: {
+    width: "100%",
+    alignSelf: "center",
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
@@ -350,11 +370,16 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
   },
   versionText: { fontSize: 12, fontWeight: "800", fontVariant: ["tabular-nums"] },
-  content: { paddingHorizontal: 16, paddingBottom: 32, gap: 14 },
+  content: {
+    width: "100%",
+    alignSelf: "center",
+    paddingHorizontal: 16,
+    paddingBottom: 32,
+    gap: 14,
+  },
   card: {
-    borderWidth: 2,
-    borderBottomWidth: 5,
-    borderRadius: 24,
+    borderWidth: 1.5,
+    borderRadius: 18,
     padding: 16,
     gap: 12,
   },
@@ -414,11 +439,10 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  checkBtnText: { color: "#002336", fontSize: 12, fontWeight: "800" },
+  checkBtnText: { color: "#FFFFFF", fontSize: 12, fontWeight: "800" },
   groupCard: {
-    borderWidth: 2,
-    borderBottomWidth: 5,
-    borderRadius: 24,
+    borderWidth: 1.5,
+    borderRadius: 18,
     overflow: "hidden",
   },
   groupRow: {

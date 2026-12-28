@@ -1,5 +1,5 @@
 import { router } from "expo-router";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { useRacoStore } from "@/store/useRacoStore";
 import { useRacoTheme } from "@/theme/tokens";
@@ -33,6 +33,7 @@ export function TopStatsBar({ title }: TopStatsBarProps) {
               borderBottomWidth: pressed ? 2 : 4,
               transform: [{ translateY: pressed ? 2 : 0 }],
             },
+            Platform.OS === "web" && styles.pointer,
           ]}
         >
           <View style={[styles.avatar, { backgroundColor: colors.emeraldSoft }]}>
@@ -44,6 +45,8 @@ export function TopStatsBar({ title }: TopStatsBarProps) {
       <View style={styles.counters}>
         <Pressable
           onPress={() => router.push("/quest")}
+          accessibilityRole="button"
+          accessibilityLabel={`${streakDays} day streak`}
           style={({ pressed }) => [
             styles.pill,
             {
@@ -52,16 +55,19 @@ export function TopStatsBar({ title }: TopStatsBarProps) {
               borderBottomWidth: pressed ? 2 : 4,
               transform: [{ translateY: pressed ? 2 : 0 }],
             },
+            Platform.OS === "web" && styles.pointer,
           ]}
         >
           <Text style={styles.icon}>🔥</Text>
-          <Text style={[styles.pillValue, { color: theme.isDark ? "#FFE484" : "#5C4000" }]}>
+          <Text style={[styles.pillValue, { color: colors.amberText }]}>
             {streakDays}
           </Text>
         </Pressable>
 
         <Pressable
           onPress={() => router.push("/quest")}
+          accessibilityRole="button"
+          accessibilityLabel={`${hearts} hearts remaining`}
           style={({ pressed }) => [
             styles.pill,
             {
@@ -70,10 +76,11 @@ export function TopStatsBar({ title }: TopStatsBarProps) {
               borderBottomWidth: pressed ? 2 : 4,
               transform: [{ translateY: pressed ? 2 : 0 }],
             },
+            Platform.OS === "web" && styles.pointer,
           ]}
         >
           <Text style={styles.icon}>❤️</Text>
-          <Text style={[styles.pillValue, { color: theme.isDark ? "#FFD6D6" : "#7A0000" }]}>
+          <Text style={[styles.pillValue, { color: colors.coralText }]}>
             {hearts}
           </Text>
         </Pressable>
@@ -132,5 +139,8 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: "800",
     fontVariant: ["tabular-nums"],
+  },
+  pointer: {
+    cursor: "pointer" as "auto",
   },
 });

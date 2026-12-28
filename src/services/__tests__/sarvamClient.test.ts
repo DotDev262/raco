@@ -235,4 +235,30 @@ describe("sarvamClient", () => {
       }
     }
   });
+
+  it("rejects malformed 200 payloads that fail response shape guards", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ wrong: true }), { status: 200 }),
+    );
+    const badHint = await getHintOrAnalogy({
+      lessonId: "shape-test",
+      language: "en",
+      hintSeed: "seed",
+      userAttempt: "attempt",
+    });
+    expect(badHint.ok).toBe(false);
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ understanding: "invalid" }), { status: 200 }),
+    );
+    const badGrade = await gradeExplanation({
+      hintSeed: "shape-seed",
+      answer: "shape-ans",
+      prismOptions: { got_it: "a", partial: "b" },
+    });
+    expect(badGrade.ok).toBe(false);
+  });
 });

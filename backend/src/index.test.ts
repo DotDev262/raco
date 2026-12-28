@@ -7,14 +7,18 @@ const MOCK_ENV: Env = {
   KILL_SWITCH: "false",
 };
 
+const LIVE_SECRET = "test-shared-secret";
+
 const LIVE_ENV: Env = {
   SARVAM_API_KEY: "test-key",
+  API_SHARED_SECRET: LIVE_SECRET,
   MOCK_SARVAM: "false",
   KILL_SWITCH: "false",
 };
 
 const KILL_ENV: Env = {
   SARVAM_API_KEY: "test-key",
+  API_SHARED_SECRET: LIVE_SECRET,
   MOCK_SARVAM: "false",
   KILL_SWITCH: "true",
 };
@@ -25,6 +29,7 @@ function makeJsonReq(path: string, body: unknown, ip = "203.0.113.10"): Request 
     headers: {
       "Content-Type": "application/json",
       "CF-Connecting-IP": ip,
+      "X-Raco-Secret": LIVE_SECRET,
     },
     body: JSON.stringify(body),
   });
@@ -305,7 +310,7 @@ describe("backend worker", () => {
     const noFile = await worker.fetch(
       new Request("http://127.0.0.1:8788/api/transcribe", {
         method: "POST",
-        headers: { "CF-Connecting-IP": "198.51.100.22" },
+        headers: { "CF-Connecting-IP": "198.51.100.22", "X-Raco-Secret": LIVE_SECRET },
         body: emptyForm,
       }),
       LIVE_ENV,
@@ -317,7 +322,7 @@ describe("backend worker", () => {
       f.append("file", new File([new Uint8Array([1, 2, 3, 4])], "clip.wav", { type: "audio/wav" }));
       return new Request("http://127.0.0.1:8788/api/transcribe", {
         method: "POST",
-        headers: { "CF-Connecting-IP": ip },
+        headers: { "CF-Connecting-IP": ip, "X-Raco-Secret": LIVE_SECRET },
         body: f,
       });
     };
@@ -375,5 +380,165 @@ describe("backend worker", () => {
       LIVE_ENV,
     );
     expect(timeoutRes.status).toBe(504);
+  });
+
+  it("enforces X-Raco-Secret when API_SHARED_SECRET is set (bypassed in MOCK_SARVAM mode)", async () => {
+    const secretEnv: Env = {
+      SARVAM_API_KEY: "test-key",
+      API_SHARED_SECRET: "top-secret-token",
+      MOCK_SARVAM: "false",
+      KILL_SWITCH: "false",
+    };
+
+    const missing = await worker.fetch(
+      makeJsonReq("/api/speak", { text: "hi", language: "en" }, "198.51.100.40"),
+      secretEnv,
+    );
+    expect(missing.status).toBe(401);
+
+    const wrong = await worker.fetch(
+      new Request("http://127.0.0.1:8788/api/speak", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "CF-Connecting-IP": "198.51.100.40",
+          "X-Raco-Secret": "nope",
+        },
+        body: JSON.stringify({ text: "hi", language: "en" }),
+      }),
+      secretEnv,
+    );
+    expect(wrong.status).toBe(401);
+
+    const bypassed = await worker.fetch(
+      makeJsonReq("/api/speak", { text: "hi", language: "en" }, "198.51.100.40"),
+      { ...secretEnv, MOCK_SARVAM: "true" },
+    );
+    expect(bypassed.status).toBe(200);
+
+    // Fails closed with 500 when API_SHARED_SECRET is unset in live mode.
+    const unconfigured = await worker.fetch(
+      makeJsonReq("/api/speak", { text: "hi", language: "en" }, "198.51.100.41"),
+      { SARVAM_API_KEY: "test-key", MOCK_SARVAM: "false" },
+    );
+    expect(unconfigured.status).toBe(500);
+  });
+
+  it("supports leaderboard upsert/sort and cohort cheer/activity endpoints", async () => {
+    const p1 = await worker.fetch(
+      makeJsonReq(
+        "/api/leaderboard",
+        { userId: "u-a", displayName: "Asha", weeklyXp: 40, monthlyXp: 100, streakDays: 2 },
+        "198.51.100.50",
+      ),
+      MOCK_ENV,
+    );
+    expect(p1.status).toBe(200);
+
+    const p2 = await worker.fetch(
+      makeJsonReq(
+        "/api/leaderboard",
+        { userId: "u-b", displayName: "Bala", weeklyXp: 90, monthlyXp: 120, streakDays: 4 },
+        "198.51.100.50",
+      ),
+      MOCK_ENV,
+    );
+    expect(p2.status).toBe(200);
+
+    const boardRes = await worker.fetch(
+      new Request("http://127.0.0.1:8788/api/leaderboard?period=weekly"),
+      MOCK_ENV,
+    );
+    expect(boardRes.status).toBe(200);
+    const board = (await boardRes.json()) as { entries: { userId: string }[] };
+    expect(board.entries[0].userId).toBe("u-b");
+
+    const cheerRes = await worker.fetch(
+      makeJsonReq("/api/cohort/cheer", { userId: "u-a", displayName: "Asha" }, "198.51.100.50"),
+      MOCK_ENV,
+    );
+    expect(cheerRes.status).toBe(200);
+    const cheerJson = (await cheerRes.json()) as { cheers: number; activities: { text: string }[] };
+    expect(cheerJson.cheers).toBeGreaterThanOrEqual(1);
+    expect(cheerJson.activities[0].text).toContain("Asha");
+
+    const actRes = await worker.fetch(
+      makeJsonReq(
+        "/api/cohort/activity",
+        { icon: "🏆", tone: "emerald", text: "Bala cleared Unit 1 boss." },
+        "198.51.100.50",
+      ),
+      MOCK_ENV,
+    );
+    expect(actRes.status).toBe(200);
+    const badAct = await worker.fetch(
+      makeJsonReq("/api/cohort/activity", { icon: "🏆", tone: "emerald", text: "" }, "198.51.100.50"),
+      MOCK_ENV,
+    );
+    expect(badAct.status).toBe(400);
+  });
+
+  it("uses RACO_DB D1 queries when bound for leaderboard and cohort", async () => {
+    const queries: string[] = [];
+    const mockDb = {
+      prepare(sql: string) {
+        queries.push(sql);
+        const stmt = {
+          bind: () => stmt,
+          run: async () => ({ success: true }),
+          first: async () => ({ cheers: 3, updated_at: "2026-12-28T00:00:00Z" }),
+          all: async () => ({
+            results: sql.includes("cohort_activities")
+              ? [
+                  {
+                    id: "a1",
+                    icon: "🙌",
+                    tone: "amber",
+                    text: "Asha cheered",
+                    created_at: "2026-12-28T00:00:00Z",
+                  },
+                ]
+              : [
+                  {
+                    user_id: "u-d1",
+                    display_name: "D1 Learner",
+                    weekly_xp: 120,
+                    monthly_xp: 300,
+                    streak_days: 5,
+                    week_key: "2026-W53",
+                    month_key: "2026-12",
+                    updated_at: "2026-12-28T00:00:00Z",
+                  },
+                ],
+          }),
+        };
+        return stmt;
+      },
+      batch: async (stmts: { run: () => Promise<unknown> }[]) => {
+        for (const s of stmts) await s.run();
+        return [];
+      },
+    } as unknown as D1Database;
+
+    const d1Env: Env = { ...MOCK_ENV, RACO_DB: mockDb };
+
+    const postBoard = await worker.fetch(
+      makeJsonReq(
+        "/api/leaderboard",
+        { userId: "u-d1", displayName: "D1 Learner", weeklyXp: 120, monthlyXp: 300, streakDays: 5 },
+        "198.51.100.60",
+      ),
+      d1Env,
+    );
+    expect(postBoard.status).toBe(200);
+    expect(queries.some((q) => q.includes("INSERT INTO leaderboard"))).toBe(true);
+
+    const cheerRes = await worker.fetch(
+      makeJsonReq("/api/cohort/cheer", { userId: "u-d1", displayName: "D1 Learner" }, "198.51.100.60"),
+      d1Env,
+    );
+    expect(cheerRes.status).toBe(200);
+    expect(queries.some((q) => q.includes("INSERT INTO cohort_meta"))).toBe(true);
+    expect(queries.some((q) => q.includes("INSERT INTO cohort_activities"))).toBe(true);
   });
 });

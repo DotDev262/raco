@@ -7,10 +7,15 @@ export const MAX_WEAK_QUEUE = 12;
 export interface EngineState {
   xp: number;
   dailyXp: number;
+  weeklyXp?: number;
+  monthlyXp?: number;
   dailyGoalXp: number;
   streakDays: number;
+  bestStreakDays?: number;
   streakFreezes: number;
   lastActiveDate: string | null;
+  weekKey?: string | null;
+  monthKey?: string | null;
   hearts: number;
   maxHearts: number;
   lastHeartRefillAt: number;
@@ -28,16 +33,49 @@ export interface DrillOutcome {
 }
 
 export interface DrillResultUpdate extends EngineState {
+  weeklyXp: number;
+  monthlyXp: number;
+  weekKey: string;
+  monthKey: string;
+  bestStreakDays: number;
   xpEarned: number;
   noHintBonus: boolean;
   comboMultiplier: number;
   addedToWeakQueue: boolean;
   streakFreezeUsed: boolean;
+  heartRecovered: boolean;
 }
 
-function toDayKey(isoOrDate: Date | string): string {
+export function toDayKey(isoOrDate: Date | string): string {
   const d = typeof isoOrDate === "string" ? new Date(isoOrDate) : isoOrDate;
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+}
+
+export function toWeekKey(isoOrDate: Date | string): string {
+  const d = typeof isoOrDate === "string" ? new Date(isoOrDate) : isoOrDate;
+  const utc = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  const day = utc.getUTCDay() || 7;
+  utc.setUTCDate(utc.getUTCDate() + 4 - day);
+  const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil((((utc.getTime() - yearStart.getTime()) / 86_400_000) + 1) / 7);
+  return `${utc.getUTCFullYear()}-W${String(weekNo).padStart(2, "0")}`;
+}
+
+export function toMonthKey(isoOrDate: Date | string): string {
+  const d = typeof isoOrDate === "string" ? new Date(isoOrDate) : isoOrDate;
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+export function getNextHeartRefillMs(
+  hearts: number,
+  maxHearts: number,
+  lastHeartRefillAt: number,
+  nowMs: number = Date.now(),
+): number {
+  if (hearts >= maxHearts) return 0;
+  const elapsed = Math.max(0, nowMs - lastHeartRefillAt);
+  const remainder = elapsed % HEART_REFILL_MS;
+  return HEART_REFILL_MS - remainder;
 }
 
 function dayDiff(fromDay: string, toDay: string): number {
@@ -107,8 +145,12 @@ export function applyDrillResult(
   let hearts = refilled.hearts;
   let lastHeartRefillAt = refilled.lastHeartRefillAt;
 
-  // Streak & daily XP rollover.
+  // Streak & daily/weekly/monthly XP rollover.
+  const currentWeek = toWeekKey(nowIso);
+  const currentMonth = toMonthKey(nowIso);
   let dailyXp = state.lastActiveDate === today ? state.dailyXp : 0;
+  let weeklyXp = state.weekKey === currentWeek ? (state.weeklyXp ?? 0) : 0;
+  let monthlyXp = state.monthKey === currentMonth ? (state.monthlyXp ?? 0) : 0;
   let streakDays = state.streakDays;
   let streakFreezes = state.streakFreezes;
   let streakFreezeUsed = false;
@@ -128,20 +170,38 @@ export function applyDrillResult(
       }
     }
   }
+  const bestStreakDays = Math.max(state.bestStreakDays ?? 0, streakDays);
 
-  // XP, no-hint bonus, combo multiplier.
+  // XP, no-hint bonus, combo multiplier (no XP farming on replayed non-weak drills).
+  const alreadyCompleted = state.completedDrillIds.includes(drill.id);
+  const isRecoveryAttempt =
+    state.weakQueue.includes(drill.id) ||
+    (drill.remediationFor ? state.weakQueue.includes(drill.remediationFor) : false);
+
   let sessionCombo = state.sessionCombo;
   let xpEarned = 0;
   let noHintBonus = false;
   let comboMultiplier = 1;
+  let heartRecovered = false;
 
   if (outcome.correct) {
-    sessionCombo += 1;
-    comboMultiplier = 1 + Math.min(sessionCombo - 1, 4) * 0.25;
-    noHintBonus = outcome.hintsUsed === 0;
-    const baseXp = drill.xpReward + (noHintBonus ? NO_HINT_BONUS_XP : 0);
-    xpEarned = Math.round(baseXp * comboMultiplier);
-    dailyXp += xpEarned;
+    if (!alreadyCompleted || isRecoveryAttempt) {
+      sessionCombo += 1;
+      comboMultiplier = 1 + Math.min(sessionCombo - 1, 4) * 0.25;
+      noHintBonus = outcome.hintsUsed === 0;
+      const baseXp = drill.xpReward + (noHintBonus ? NO_HINT_BONUS_XP : 0);
+      xpEarned = Math.round(baseXp * comboMultiplier);
+      dailyXp += xpEarned;
+      weeklyXp += xpEarned;
+      monthlyXp += xpEarned;
+    }
+    if (isRecoveryAttempt && outcome.grade?.understanding !== "misconception" && hearts < state.maxHearts) {
+      hearts = Math.min(state.maxHearts, hearts + 1);
+      heartRecovered = true;
+      if (hearts >= state.maxHearts) {
+        lastHeartRefillAt = nowMs;
+      }
+    }
   } else {
     sessionCombo = 0;
     if (hearts >= state.maxHearts) {
@@ -205,10 +265,15 @@ export function applyDrillResult(
   return {
     xp: state.xp + xpEarned,
     dailyXp,
+    weeklyXp,
+    monthlyXp,
     dailyGoalXp: state.dailyGoalXp,
     streakDays,
+    bestStreakDays,
     streakFreezes,
     lastActiveDate: today,
+    weekKey: currentWeek,
+    monthKey: currentMonth,
     hearts,
     maxHearts: state.maxHearts,
     lastHeartRefillAt,
@@ -221,5 +286,6 @@ export function applyDrillResult(
     comboMultiplier,
     addedToWeakQueue,
     streakFreezeUsed,
+    heartRecovered,
   };
 }

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { router, useLocalSearchParams } from "expo-router";
 import {
   ActivityIndicator,
@@ -16,8 +16,14 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { DrillVisualizer } from "@/components/DrillVisualizer";
 import { ALL_DRILLS } from "@/data";
 import { useRacoAudio } from "@/hooks/useRacoAudio";
+import { useResponsive } from "@/hooks/useResponsive";
 import { getNextDrill, type DrillResultUpdate } from "@/services/lessonEngine";
-import { getHintOrAnalogy, gradeExplanation, speakText } from "@/services/sarvamClient";
+import {
+  getHintOrAnalogy,
+  gradeExplanation,
+  postCohortActivity,
+  speakText,
+} from "@/services/sarvamClient";
 import { useRacoStore } from "@/store/useRacoStore";
 import { useRacoTheme } from "@/theme/tokens";
 import type { GradeResponse, VisualMode } from "@/types/lesson";
@@ -31,6 +37,7 @@ const LENS_TABS: { id: VisualMode; label: string }[] = [
 export default function LessonScreen() {
   const theme = useRacoTheme();
   const { colors } = theme;
+  const { isPhone } = useResponsive();
   const params = useLocalSearchParams<{ drillId?: string }>();
 
   const language = useRacoStore((s) => s.language);
@@ -55,6 +62,7 @@ export default function LessonScreen() {
     Math.max(15, Math.round((completedDrillIds.length / Math.max(1, ALL_DRILLS.length)) * 100)),
   );
 
+  const [prevDrillId, setPrevDrillId] = useState(drill.id);
   const [lens, setLens] = useState<VisualMode>(preferredVisualMode);
   const [selectedOptionId, setSelectedOptionId] = useState<string | null>(null);
   const [explanation, setExplanation] = useState("");
@@ -68,8 +76,39 @@ export default function LessonScreen() {
     null,
   );
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
+  const advancingRef = useRef(false);
+  const advanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (advanceTimerRef.current) {
+        clearTimeout(advanceTimerRef.current);
+        advanceTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Reset all transient drill state cleanly whenever drill.id changes.
+  if (prevDrillId !== drill.id) {
+    setPrevDrillId(drill.id);
+    setLens(preferredVisualMode);
+    setSelectedOptionId(null);
+    setExplanation("");
+    setHintsUsed(0);
+    setHintText(null);
+    setHintLoading(false);
+    setSubmitting(false);
+    setSpeaking(false);
+    setGradeInfo(null);
+    setOutcome(null);
+    setFeedbackError(null);
+  }
 
   const isExplain = drill.type === "explain_check";
+  const isRecoveryDrill =
+    weakQueue.includes(drill.id) ||
+    (drill.remediationFor ? weakQueue.includes(drill.remediationFor) : false);
+  const outOfHearts = hearts <= 0 && !isRecoveryDrill && !outcome;
 
   const handleRequestHint = async (mode: "hint" | "analogy") => {
     setHintLoading(true);
@@ -93,20 +132,25 @@ export default function LessonScreen() {
   };
 
   const handleSpeakPrompt = async (textToSpeak: string) => {
+    if (speaking) return;
     setSpeaking(true);
     setFeedbackError(null);
     const res = await speakText({ text: textToSpeak, language });
     setSpeaking(false);
-    if (res.ok && (res.data.audioBase64 || res.data.cachedUri)) {
-      await audio.playBase64Wav(`speak:${language}:${drill.id}`, res.data.audioBase64);
-    } else if (!res.ok) {
+    if (res.ok) {
+      if (res.data.cachedUri) {
+        await audio.playUri(res.data.cachedUri);
+      } else if (res.data.audioBase64) {
+        await audio.playBase64Wav(`speak:${language}:${textToSpeak}`, res.data.audioBase64);
+      }
+    } else {
       setFeedbackError(res.error.message);
     }
   };
 
   const handleVoiceToggle = async () => {
     if (audio.isRecording) {
-      const res = await audio.stopAndTranscribe(language);
+      const res = await audio.stopAndTranscribe();
       if (res.transcript) {
         setExplanation((prev) => (prev ? `${prev} ${res.transcript}` : res.transcript));
       } else if (res.error) {
@@ -115,6 +159,18 @@ export default function LessonScreen() {
     } else {
       await audio.startRecording();
     }
+  };
+
+  const maybePostMilestone = (correct: boolean, result: DrillResultUpdate) => {
+    if (!correct || (!drill.isBoss && !result.heartRecovered)) return;
+    const name = useRacoStore.getState().learnerName;
+    void postCohortActivity({
+      icon: drill.isBoss ? "🏆" : "❤️",
+      tone: drill.isBoss ? "emerald" : "coral",
+      text: drill.isBoss
+        ? `${name} cleared ${drill.concept.replace(/_/g, " ")} boss drill.`
+        : `${name} recovered a heart on ${drill.concept.replace(/_/g, " ")}.`,
+    });
   };
 
   const handleSubmit = async () => {
@@ -126,6 +182,7 @@ export default function LessonScreen() {
       const correct = selectedOptionId === drill.answer;
       const result = recordDrillResult(drill, { correct, hintsUsed });
       setOutcome({ correct, result });
+      maybePostMilestone(correct, result);
       return;
     }
 
@@ -155,15 +212,19 @@ export default function LessonScreen() {
           gradeRes.data.probabilities[gradeRes.data.understanding] ?? (correct ? 0.75 : 0.25),
       });
       setOutcome({ correct, result });
+      maybePostMilestone(correct, result);
     } else {
       const correct = trimmed.length >= 16;
       const result = recordDrillResult(drill, { correct, hintsUsed });
       setFeedbackError(`Graded locally (${gradeRes.error.kind}): ${gradeRes.error.message}`);
       setOutcome({ correct, result });
+      maybePostMilestone(correct, result);
     }
   };
 
   const handleNext = () => {
+    if (advancingRef.current) return;
+    advancingRef.current = true;
     const next = getNextDrill(
       {
         weakQueue: useRacoStore.getState().weakQueue,
@@ -175,6 +236,7 @@ export default function LessonScreen() {
       router.back();
       return;
     }
+    setLens(preferredVisualMode);
     setSelectedOptionId(null);
     setExplanation("");
     setHintsUsed(0);
@@ -183,20 +245,45 @@ export default function LessonScreen() {
     setOutcome(null);
     setFeedbackError(null);
     router.replace({ pathname: "/lesson", params: { drillId: next.id } });
+    // Release guard after route transition tick so rapid double-taps cannot skip a drill.
+    if (advanceTimerRef.current) clearTimeout(advanceTimerRef.current);
+    advanceTimerRef.current = setTimeout(() => {
+      advancingRef.current = false;
+      advanceTimerRef.current = null;
+    }, 300);
   };
 
-  const canCheck = isExplain ? explanation.trim().length > 0 : Boolean(selectedOptionId);
+  const canCheck = !outOfHearts && (isExplain ? explanation.trim().length > 0 : Boolean(selectedOptionId));
 
   return (
-    <SafeAreaView style={[styles.safe, { backgroundColor: colors.canvas }]}>
+    <SafeAreaView
+      style={[
+        styles.safe,
+        { backgroundColor: isPhone ? colors.canvas : colors.canvasGrid },
+      ]}
+    >
       <KeyboardAvoidingView
-        style={styles.flex}
+        style={[styles.flex, !isPhone && styles.cardOuter]}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
+        <View
+          style={[
+            styles.lessonShell,
+            !isPhone && [
+              styles.lessonCard,
+              {
+                backgroundColor: colors.canvas,
+                borderColor: colors.border,
+              },
+            ],
+          ]}
+        >
         {/* Top Bar: X, Plump Glossy Progress Bar, Coral Heart Pill */}
         <View style={styles.topBar}>
           <Pressable
             onPress={() => router.back()}
+            accessibilityRole="button"
+            accessibilityLabel="Close lesson"
             style={({ pressed }) => [
               styles.closeBtn,
               {
@@ -233,13 +320,29 @@ export default function LessonScreen() {
             ]}
           >
             <Text style={styles.heartIcon}>❤️</Text>
-            <Text style={[styles.heartsVal, { color: theme.isDark ? "#FFD6D6" : "#7A0000" }]}>
+            <Text style={[styles.heartsVal, { color: colors.coralText }]}>
               {hearts}
             </Text>
           </View>
         </View>
 
         <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+          {outOfHearts ? (
+            <View
+              style={[
+                styles.hintBox,
+                { backgroundColor: colors.coralSoft, borderColor: colors.coralBorder },
+              ]}
+            >
+              <Text style={[styles.hintTitle, { color: colors.coralText }]}>
+                Out of hearts
+              </Text>
+              <Text style={[styles.hintBody, { color: colors.coralText }]}>
+                Wait for your next heart refill or complete a weak-queue recovery drill in Quests to earn +1 heart.
+              </Text>
+            </View>
+          ) : null}
+
           <Text style={[styles.prompt, { color: colors.text }]}>{drill.prompt}</Text>
 
           {drill.codeSnippet ? (
@@ -249,7 +352,7 @@ export default function LessonScreen() {
                 { backgroundColor: colors.codeBg, borderColor: colors.border },
               ]}
             >
-              <Text style={[styles.codeText, { color: colors.codeText }]}>{drill.codeSnippet}</Text>
+              <Text selectable style={[styles.codeText, { color: colors.codeText }]}>{drill.codeSnippet}</Text>
             </View>
           ) : null}
 
@@ -273,6 +376,9 @@ export default function LessonScreen() {
                     <Pressable
                       key={tab.id}
                       onPress={() => setLens(tab.id)}
+                      accessibilityRole="tab"
+                      accessibilityState={{ selected: active }}
+                      accessibilityLabel={`${tab.label} view`}
                       style={[
                         styles.lensTab,
                         active && {
@@ -286,7 +392,7 @@ export default function LessonScreen() {
                       <Text
                         style={[
                           styles.lensText,
-                          { color: active ? "#002336" : colors.textSecondary },
+                          { color: active ? colors.textOnAccent : colors.textSecondary },
                         ]}
                       >
                         {tab.label}
@@ -297,7 +403,7 @@ export default function LessonScreen() {
               </View>
 
               {lens === "diagram" && drill.visualization ? (
-                <DrillVisualizer visualization={drill.visualization} />
+                <DrillVisualizer key={drill.id} visualization={drill.visualization} />
               ) : lens === "trace" ? (
                 <View
                   style={[
@@ -334,10 +440,10 @@ export default function LessonScreen() {
                 { backgroundColor: colors.amberSoft, borderColor: colors.amberBorder },
               ]}
             >
-              <Text style={[styles.hintTitle, { color: theme.isDark ? "#FFE484" : "#5C4000" }]}>
+              <Text style={[styles.hintTitle, { color: colors.amberText }]}>
                 Coach ({language})
               </Text>
-              <Text style={[styles.hintBody, { color: theme.isDark ? "#FFE484" : "#5C4000" }]}>
+              <Text style={[styles.hintBody, { color: colors.amberText }]}>
                 {hintText}
               </Text>
             </View>
@@ -388,6 +494,9 @@ export default function LessonScreen() {
                     key={opt.id}
                     disabled={Boolean(outcome)}
                     onPress={() => setSelectedOptionId(opt.id)}
+                    accessibilityRole="button"
+                    accessibilityLabel={opt.label}
+                    accessibilityState={{ selected, disabled: Boolean(outcome) }}
                     style={({ pressed }) => [
                       styles.tileBtn,
                       {
@@ -407,36 +516,59 @@ export default function LessonScreen() {
 
           {/* Friendly Round Tutor Action Strip */}
           <View style={styles.tutorStrip}>
-            <Pressable onPress={() => handleRequestHint("hint")} disabled={hintLoading} style={styles.tutorItem}>
+            <Pressable
+              onPress={() => handleRequestHint("hint")}
+              disabled={hintLoading}
+              accessibilityRole="button"
+              accessibilityLabel="Get a hint"
+              accessibilityState={{ disabled: hintLoading }}
+              style={styles.tutorItem}
+            >
               <View style={[styles.tutorCircle, { backgroundColor: colors.amberSoft, borderColor: colors.amberBorder }]}>
                 <Text style={styles.tutorEmoji}>💡</Text>
               </View>
               <Text style={[styles.tutorLabel, { color: colors.text }]}>Hint</Text>
             </Pressable>
 
-            <Pressable onPress={() => handleRequestHint("analogy")} disabled={hintLoading} style={styles.tutorItem}>
+            <Pressable
+              onPress={() => handleRequestHint("analogy")}
+              disabled={hintLoading}
+              accessibilityRole="button"
+              accessibilityLabel="Get an analogy"
+              accessibilityState={{ disabled: hintLoading }}
+              style={styles.tutorItem}
+            >
               <View style={[styles.tutorCircle, { backgroundColor: colors.accentSoft, borderColor: colors.accentBorder }]}>
                 <Text style={styles.tutorEmoji}>✨</Text>
               </View>
               <Text style={[styles.tutorLabel, { color: colors.text }]}>Analogy</Text>
             </Pressable>
 
-            <Pressable onPress={handleVoiceToggle} disabled={Boolean(outcome)} style={styles.tutorItem}>
-              <View
-                style={[
-                  styles.tutorCircle,
-                  {
-                    backgroundColor: audio.isRecording ? colors.coralSoft : colors.emeraldSoft,
-                    borderColor: audio.isRecording ? colors.coralBorder : colors.emeraldBorder,
-                  },
-                ]}
+            {isExplain ? (
+              <Pressable
+                onPress={handleVoiceToggle}
+                disabled={Boolean(outcome)}
+                accessibilityRole="button"
+                accessibilityLabel={audio.isRecording ? "Stop recording" : "Speak answer"}
+                accessibilityState={{ disabled: Boolean(outcome) }}
+                style={styles.tutorItem}
               >
-                <Text style={styles.tutorEmoji}>{audio.isRecording ? "⏹" : "🎙️"}</Text>
-              </View>
-              <Text style={[styles.tutorLabel, { color: colors.text }]}>
-                {audio.isRecording ? "Stop" : "Speak"}
-              </Text>
-            </Pressable>
+                <View
+                  style={[
+                    styles.tutorCircle,
+                    {
+                      backgroundColor: audio.isRecording ? colors.coralSoft : colors.emeraldSoft,
+                      borderColor: audio.isRecording ? colors.coralBorder : colors.emeraldBorder,
+                    },
+                  ]}
+                >
+                  <Text style={styles.tutorEmoji}>{audio.isRecording ? "⏹" : "🎙️"}</Text>
+                </View>
+                <Text style={[styles.tutorLabel, { color: colors.text }]}>
+                  {audio.isRecording ? "Stop" : "Speak"}
+                </Text>
+              </Pressable>
+            ) : null}
 
             <Pressable
               onPress={() => {
@@ -447,6 +579,9 @@ export default function LessonScreen() {
                 }
               }}
               disabled={speaking}
+              accessibilityRole="button"
+              accessibilityLabel={audio.isPlaying ? "Stop audio playback" : "Listen to prompt"}
+              accessibilityState={{ disabled: speaking }}
               style={styles.tutorItem}
             >
               <View style={[styles.tutorCircle, { backgroundColor: colors.surface, borderColor: colors.border }]}>
@@ -482,18 +617,12 @@ export default function LessonScreen() {
                 style={[
                   styles.celebrateText,
                   {
-                    color: outcome.correct
-                      ? theme.isDark
-                        ? "#C8F7A8"
-                        : "#1E4D00"
-                      : theme.isDark
-                        ? "#FFD6D6"
-                        : "#7A0000",
+                    color: outcome.correct ? colors.emeraldText : colors.coralText,
                   },
                 ]}
               >
                 {outcome.correct
-                  ? `✓ Awesome! +${outcome.result.xpEarned} XP`
+                  ? `✓ Awesome! +${outcome.result.xpEarned} XP${outcome.result.heartRecovered ? " · +1 ❤️" : ""}`
                   : "✕ Added to Weak Queue"}
               </Text>
               {gradeInfo ? (
@@ -532,25 +661,19 @@ export default function LessonScreen() {
                 },
               ]}
             >
-              {outcome || canCheck ? <View pointerEvents="none" style={styles.checkShine} /> : null}
               <Text
                 style={[
                   styles.checkBtnText,
                   {
-                    color: outcome
-                      ? outcome.correct
-                        ? "#0B2000"
-                        : "#2E0000"
-                      : canCheck
-                        ? "#0B2000"
-                        : colors.textMuted,
+                    color: outcome || canCheck ? colors.textOnAccent : colors.textMuted,
                   },
                 ]}
               >
-                {outcome ? "CONTINUE" : "CHECK"}
+                {outcome ? "Continue" : "Check"}
               </Text>
             </Pressable>
           )}
+        </View>
         </View>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -558,8 +681,28 @@ export default function LessonScreen() {
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1 },
+  safe: { flex: 1, overflow: "hidden" },
   flex: { flex: 1 },
+  cardOuter: {
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 20,
+    paddingVertical: 20,
+  },
+  lessonShell: {
+    flex: 1,
+    width: "100%",
+  },
+  lessonCard: {
+    maxWidth: 680,
+    maxHeight: "100%",
+    width: "100%",
+    alignSelf: "center",
+    borderRadius: 28,
+    borderWidth: 2,
+    borderBottomWidth: 6,
+    overflow: "hidden",
+  },
   topBar: {
     flexDirection: "row",
     alignItems: "center",
@@ -619,14 +762,18 @@ const styles = StyleSheet.create({
     padding: 12,
   },
   codeText: {
-    fontFamily: Platform.select({ ios: "Menlo", android: "monospace", default: "monospace" }),
+    fontFamily: Platform.select({
+      web: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace',
+      ios: "Menlo",
+      android: "monospace",
+      default: "monospace",
+    }),
     fontSize: 12,
     lineHeight: 18,
   },
   playgroundCard: {
-    borderWidth: 2,
-    borderBottomWidth: 6,
-    borderRadius: 24,
+    borderWidth: 1.5,
+    borderRadius: 18,
     padding: 12,
     gap: 10,
   },
@@ -744,5 +891,5 @@ const styles = StyleSheet.create({
     borderRadius: 2,
     backgroundColor: "rgba(255,255,255,0.35)",
   },
-  checkBtnText: { fontSize: 16, fontWeight: "800", letterSpacing: 0.6 },
+  checkBtnText: { fontSize: 16, fontWeight: "800", letterSpacing: 0.2 },
 });

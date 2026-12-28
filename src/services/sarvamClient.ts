@@ -51,12 +51,51 @@ function getBaseUrl(override?: string): string {
   return (override ?? useRacoStore.getState().backendBaseUrl).trim().replace(/\/+$/, "");
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function getAuthHeaders(): Record<string, string> {
+  const secret = process.env.EXPO_PUBLIC_BACKEND_SECRET?.trim();
+  return secret ? { "X-Raco-Secret": secret } : {};
+}
+
+function isValidGradeResponse(value: unknown): value is GradeResponse {
+  if (!isPlainObject(value)) return false;
+  const u = value.understanding;
+  const validU = u === "got_it" || u === "partial" || u === "misconception";
+  const d = value.nextDifficulty;
+  const validD = d === 0 || d === 1 || d === 2;
+  return (
+    validU &&
+    typeof value.needsVisualReview === "boolean" &&
+    validD &&
+    isPlainObject(value.probabilities)
+  );
+}
+
+function isValidHintResponse(value: unknown): value is HintResponse {
+  return isPlainObject(value) && typeof value.hint === "string" && value.hint.trim().length > 0;
+}
+
+function isValidTranscribeResponse(value: unknown): value is TranscribeResponse {
+  return isPlainObject(value) && typeof value.transcript === "string";
+}
+
+function isValidSpeakResponse(value: unknown): value is SpeakResponse {
+  if (!isPlainObject(value) || typeof value.mimeType !== "string") return false;
+  const hasBase64 = typeof value.audioBase64 === "string" && value.audioBase64.length > 0;
+  const hasUri = typeof value.cachedUri === "string" && value.cachedUri.length > 0;
+  return hasBase64 || hasUri;
+}
+
 function mapStatusError(status: number, body: unknown): SarvamClientError {
   const message =
     typeof body === "object" && body !== null && "error" in body && typeof (body as { error: unknown }).error === "string"
       ? (body as { error: string }).error
       : `Request failed with status ${status}`;
 
+  if (status === 401) return { kind: "upstream", message, status };
   if (status === 429) return { kind: "rate_limit", message, status };
   if (status === 503) return { kind: "paused", message, status };
   if (status === 504) return { kind: "timeout", message, status };
@@ -69,12 +108,22 @@ async function fetchJsonOnce<T>(
   url: string,
   init: RequestInit,
   timeoutMs: number,
+  validator?: (value: unknown) => value is T,
 ): Promise<SarvamResult<T>> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const response = await fetch(url, { ...init, signal: controller.signal });
+    const authHeaders = getAuthHeaders();
+    const mergedHeaders = {
+      ...authHeaders,
+      ...(init.headers as Record<string, string> | undefined),
+    };
+    const response = await fetch(url, {
+      ...init,
+      headers: Object.keys(mergedHeaders).length > 0 ? mergedHeaders : undefined,
+      signal: controller.signal,
+    });
     let payload: unknown = null;
     let validJson = true;
     try {
@@ -93,6 +142,16 @@ async function fetchJsonOnce<T>(
         error: {
           kind: "upstream",
           message: "Invalid response payload from server.",
+          status: response.status,
+        },
+      };
+    }
+    if (validator && !validator(payload)) {
+      return {
+        ok: false,
+        error: {
+          kind: "upstream",
+          message: "Unexpected response shape from server.",
           status: response.status,
         },
       };
@@ -148,6 +207,7 @@ export async function gradeExplanation(params: {
       }),
     },
     REQUEST_TIMEOUT_MS,
+    isValidGradeResponse,
   );
 
   if (result.ok) {
@@ -187,6 +247,7 @@ export async function getHintOrAnalogy(params: {
       }),
     },
     REQUEST_TIMEOUT_MS,
+    isValidHintResponse,
   );
 
   if (result.ok) {
@@ -216,6 +277,7 @@ export async function transcribeAudio(params: {
       body: form,
     },
     TRANSCRIBE_TIMEOUT_MS,
+    isValidTranscribeResponse,
   );
 }
 
@@ -246,6 +308,7 @@ export async function speakText(params: {
       }),
     },
     REQUEST_TIMEOUT_MS,
+    isValidSpeakResponse,
   );
 
   if (result.ok && result.data.audioBase64) {
@@ -262,4 +325,134 @@ export async function speakText(params: {
     }
   }
   return result;
+}
+
+export interface LeaderboardEntryDto {
+  userId: string;
+  displayName: string;
+  weeklyXp: number;
+  monthlyXp: number;
+  streakDays: number;
+  weekKey: string;
+  monthKey: string;
+  updatedAt: string;
+}
+
+export interface LeaderboardResponseDto {
+  period: "weekly" | "monthly";
+  weekKey: string;
+  monthKey: string;
+  entries: LeaderboardEntryDto[];
+}
+
+export interface CohortActivityDto {
+  id: string;
+  icon: string;
+  tone: "emerald" | "amber" | "coral";
+  text: string;
+  createdAt: string;
+}
+
+export interface CohortStateDto {
+  cheers: number;
+  activities: CohortActivityDto[];
+  updatedAt: string;
+}
+
+function isValidLeaderboardResponse(value: unknown): value is LeaderboardResponseDto {
+  return (
+    isPlainObject(value) &&
+    (value.period === "weekly" || value.period === "monthly") &&
+    Array.isArray(value.entries)
+  );
+}
+
+function isValidCohortResponse(value: unknown): value is CohortStateDto {
+  return (
+    isPlainObject(value) &&
+    typeof value.cheers === "number" &&
+    Array.isArray(value.activities)
+  );
+}
+
+export async function fetchLeaderboard(
+  period: "weekly" | "monthly",
+  baseUrlOverride?: string,
+): Promise<SarvamResult<LeaderboardResponseDto>> {
+  const baseUrl = getBaseUrl(baseUrlOverride);
+  return fetchJsonOnce<LeaderboardResponseDto>(
+    `${baseUrl}/api/leaderboard?period=${period}`,
+    { method: "GET" },
+    REQUEST_TIMEOUT_MS,
+    isValidLeaderboardResponse,
+  );
+}
+
+export async function submitLeaderboardScore(
+  params: {
+    userId: string;
+    displayName: string;
+    weeklyXp: number;
+    monthlyXp: number;
+    streakDays: number;
+  },
+  baseUrlOverride?: string,
+): Promise<SarvamResult<LeaderboardResponseDto>> {
+  const baseUrl = getBaseUrl(baseUrlOverride);
+  return fetchJsonOnce<LeaderboardResponseDto>(
+    `${baseUrl}/api/leaderboard`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+    },
+    REQUEST_TIMEOUT_MS,
+    isValidLeaderboardResponse,
+  );
+}
+
+export async function fetchCohortState(
+  baseUrlOverride?: string,
+): Promise<SarvamResult<CohortStateDto>> {
+  const baseUrl = getBaseUrl(baseUrlOverride);
+  return fetchJsonOnce<CohortStateDto>(
+    `${baseUrl}/api/cohort`,
+    { method: "GET" },
+    REQUEST_TIMEOUT_MS,
+    isValidCohortResponse,
+  );
+}
+
+export async function sendCohortCheer(
+  params: { userId: string; displayName: string },
+  baseUrlOverride?: string,
+): Promise<SarvamResult<CohortStateDto>> {
+  const baseUrl = getBaseUrl(baseUrlOverride);
+  return fetchJsonOnce<CohortStateDto>(
+    `${baseUrl}/api/cohort/cheer`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+    },
+    REQUEST_TIMEOUT_MS,
+    isValidCohortResponse,
+  );
+}
+
+export async function postCohortActivity(
+  params: { icon: string; tone: "emerald" | "amber" | "coral"; text: string },
+  baseUrlOverride?: string,
+): Promise<SarvamResult<CohortStateDto>> {
+  const baseUrl = getBaseUrl(baseUrlOverride);
+  return fetchJsonOnce<CohortStateDto>(
+    `${baseUrl}/api/cohort/activity`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+    },
+    REQUEST_TIMEOUT_MS,
+    isValidCohortResponse,
+  );
 }

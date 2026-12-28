@@ -142,7 +142,7 @@ describe("useRacoAudio", () => {
     expect(mockRecorder.stop).toHaveBeenCalledTimes(1);
 
     let finished = false;
-    const stopPromise = hook.stopAndTranscribe("hinglish").then((res) => {
+    const stopPromise = hook.stopAndTranscribe().then((res) => {
       finished = true;
       return res;
     });
@@ -208,7 +208,7 @@ describe("useRacoAudio", () => {
     resetHookCursors();
     const hook = useRacoAudio();
 
-    const empty = await hook.stopAndTranscribe("en");
+    const empty = await hook.stopAndTranscribe();
     expect(empty.error).toBe("No recording captured.");
 
     mockRecorder.uri = "file:///cache/fail.m4a";
@@ -217,7 +217,7 @@ describe("useRacoAudio", () => {
       ok: false,
       error: { kind: "rate_limit", message: "Rate limit exceeded", status: 429 },
     });
-    const failed = await hook.stopAndTranscribe("en");
+    const failed = await hook.stopAndTranscribe();
     expect(failed.error).toBe("Rate limit exceeded");
     expect(fileDeleteSpy).toHaveBeenCalledWith("file:///cache/fail.m4a");
   });

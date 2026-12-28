@@ -11,7 +11,6 @@ import {
 import { File, Paths } from "expo-file-system";
 
 import { toAudioCacheFilename, transcribeAudio } from "@/services/sarvamClient";
-import type { SupportedLanguage } from "@/types/lesson";
 
 const MAX_RECORDING_MS = 12_000;
 
@@ -45,7 +44,8 @@ export interface UseRacoAudioResult {
   isPlaying: boolean;
   error: string | null;
   startRecording: () => Promise<boolean>;
-  stopAndTranscribe: (language?: SupportedLanguage) => Promise<TranscribeStopResult>;
+  stopAndTranscribe: () => Promise<TranscribeStopResult>;
+  playUri: (uri: string) => Promise<void>;
   playBase64Wav: (cacheKey: string, audioBase64: string) => Promise<void>;
   stopPlayback: () => void;
 }
@@ -99,8 +99,40 @@ export function useRacoAudio(): UseRacoAudioResult {
     };
   }, [clearAutoStopTimer, recorder, stopPlayback]);
 
+  const playUri = useCallback(
+    async (uri: string): Promise<void> => {
+      if (!uri) return;
+      setError(null);
+      stopPlayback();
+
+      try {
+        await setAudioModeAsync({
+          playsInSilentMode: true,
+          allowsRecording: false,
+        });
+
+        const player = createAudioPlayer({ uri });
+        playerRef.current = player;
+        setIsPlaying(true);
+
+        playerSubRef.current = player.addListener("playbackStatusUpdate", (status) => {
+          if (status.didJustFinish) {
+            stopPlayback();
+          }
+        });
+
+        player.play();
+      } catch (err) {
+        stopPlayback();
+        setError(err instanceof Error ? err.message : "Failed to play audio.");
+      }
+    },
+    [stopPlayback],
+  );
+
   const playBase64Wav = useCallback(
     async (cacheKey: string, audioBase64: string): Promise<void> => {
+      if (!audioBase64) return;
       setError(null);
       stopPlayback();
 
@@ -195,7 +227,7 @@ export function useRacoAudio(): UseRacoAudioResult {
   }, [clearAutoStopTimer, recorder, stopPlayback, stopRecordingOnly]);
 
   const stopAndTranscribe = useCallback(
-    async (_language?: SupportedLanguage): Promise<TranscribeStopResult> => {
+    async (): Promise<TranscribeStopResult> => {
       setError(null);
       let uri: string | null = null;
 
@@ -244,6 +276,7 @@ export function useRacoAudio(): UseRacoAudioResult {
     error,
     startRecording,
     stopAndTranscribe,
+    playUri,
     playBase64Wav,
     stopPlayback,
   };

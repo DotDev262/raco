@@ -1,4 +1,4 @@
-import { Pressable, StyleSheet, Text, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
+import { Platform, Pressable, StyleSheet, Text, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
 
 import { useRacoTheme } from "@/theme/tokens";
 
@@ -33,7 +33,7 @@ export function TactileButton({
   const palette = {
     primary: { bg: colors.accent, border: colors.accentBorder, text: colors.textOnAccent },
     emerald: { bg: colors.emerald, border: colors.emeraldBorder, text: colors.textOnAccent },
-    amber: { bg: colors.amber, border: colors.amberBorder, text: "#1B1F27" },
+    amber: { bg: colors.amber, border: colors.amberBorder, text: colors.map.goldBtnText },
     coral: { bg: colors.coral, border: colors.coralBorder, text: colors.textOnAccent },
     violet: { bg: colors.violet, border: colors.violetBorder, text: colors.textOnAccent },
     neutral: { bg: colors.surface, border: colors.borderStrong, text: colors.text },
@@ -47,6 +47,9 @@ export function TactileButton({
     <Pressable
       onPress={disabled ? undefined : onPress}
       disabled={disabled}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled }}
       style={({ pressed }) => [
         styles.base,
         {
@@ -61,6 +64,7 @@ export function TactileButton({
           alignSelf: fullWidth ? "stretch" : "auto",
           opacity: disabled ? 0.65 : 1,
         },
+        Platform.OS === "web" && !disabled && styles.pointer,
         style,
       ]}
     >
@@ -86,5 +90,8 @@ const styles = StyleSheet.create({
   label: {
     fontWeight: "800",
     letterSpacing: 0.2,
+  },
+  pointer: {
+    cursor: "pointer" as "auto",
   },
 });

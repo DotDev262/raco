@@ -1,76 +1,116 @@
+import { useEffect, useState } from "react";
 import { router } from "expo-router";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
-import { formatShortLabel } from "@/services/graphLayout";
+import { formatShortLabel, getUnitDisplayMeta } from "@/services/graphLayout";
+import { getNextHeartRefillMs, toDayKey } from "@/services/lessonEngine";
 import { ALL_DRILLS } from "@/data";
+import { useResponsive } from "@/hooks/useResponsive";
 import { useRacoStore } from "@/store/useRacoStore";
 import { useRacoTheme } from "@/theme/tokens";
+
+function formatCountdown(ms: number): string {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return `${min}m ${String(sec).padStart(2, "0")}s`;
+}
 
 export default function QuestScreen() {
   const theme = useRacoTheme();
   const { colors } = theme;
+  const { contentMaxWidth } = useResponsive();
 
   const dailyXp = useRacoStore((s) => s.dailyXp);
   const dailyGoalXp = useRacoStore((s) => s.dailyGoalXp);
+  const lastActiveDate = useRacoStore((s) => s.lastActiveDate);
   const hearts = useRacoStore((s) => s.hearts);
   const maxHearts = useRacoStore((s) => s.maxHearts);
+  const lastHeartRefillAt = useRacoStore((s) => s.lastHeartRefillAt);
+  const streakFreezes = useRacoStore((s) => s.streakFreezes);
   const weakQueue = useRacoStore((s) => s.weakQueue);
   const refillHearts = useRacoStore((s) => s.refillHearts);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (hearts >= maxHearts) return;
+    const id = setInterval(() => {
+      refillHearts();
+      setNowMs(Date.now());
+    }, 1000);
+    return () => clearInterval(id);
+  }, [hearts, maxHearts, refillHearts]);
+
+  const effectiveDailyXp = lastActiveDate === toDayKey(new Date(nowMs)) ? dailyXp : 0;
+  const refillRemainingMs = getNextHeartRefillMs(hearts, maxHearts, lastHeartRefillAt, nowMs);
 
   const drillById = new Map(ALL_DRILLS.map((d) => [d.id, d]));
-  const remaining = Math.max(0, dailyGoalXp - dailyXp);
-  const filledSegments = Math.min(5, Math.round((dailyXp / Math.max(1, dailyGoalXp)) * 5));
+  const remaining = Math.max(0, dailyGoalXp - effectiveDailyXp);
+  const filledSegments = Math.min(5, Math.round((effectiveDailyXp / Math.max(1, dailyGoalXp)) * 5));
 
   return (
     <SafeAreaView edges={["top"]} style={[styles.safe, { backgroundColor: colors.canvas }]}>
       {/* Sticky Header: Quests + Coral Hearts Pill */}
-      <View style={styles.header}>
+      <View style={[styles.header, { maxWidth: contentMaxWidth }]}>
         <Text style={[styles.title, { color: colors.text }]}>Quests</Text>
         <Pressable
           onPress={refillHearts}
+          accessibilityRole="button"
+          accessibilityLabel={`${hearts} of ${maxHearts} hearts. Tap to check refill.`}
           style={[
             styles.heartPill,
             { backgroundColor: colors.coralSoft, borderColor: colors.coralBorder },
           ]}
         >
           <Text style={styles.heartIcon}>❤️</Text>
-          <Text style={[styles.heartText, { color: theme.isDark ? "#FFD6D6" : "#7A0000" }]}>
+          <Text style={[styles.heartText, { color: colors.coralText }]}>
             {hearts} / {maxHearts}
           </Text>
         </Pressable>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        contentContainerStyle={[styles.content, { maxWidth: contentMaxWidth }]}
+        showsVerticalScrollIndicator={false}
+      >
+        {hearts < maxHearts || streakFreezes > 0 ? (
+          <View
+            style={[
+              styles.metaStrip,
+              { backgroundColor: colors.surface, borderColor: colors.border },
+            ]}
+          >
+            <Text style={[styles.metaStripText, { color: colors.textSecondary }]}>
+              {hearts < maxHearts
+                ? `Next heart in ${formatCountdown(refillRemainingMs)}`
+                : "Hearts full"}
+            </Text>
+            <Text style={[styles.metaStripText, { color: colors.accent }]}>
+              🧊 {streakFreezes} {streakFreezes === 1 ? "freeze" : "freezes"}
+            </Text>
+          </View>
+        ) : null}
         {/* Daily Chest Hero Card with 5-Segment XP Bar */}
         <View
           style={[
             styles.chestCard,
-            { backgroundColor: colors.amberSoft, borderColor: colors.amberBorder },
+            { backgroundColor: colors.surface, borderColor: colors.amberBorder },
           ]}
         >
-          <View pointerEvents="none" style={styles.shine} />
           <View style={styles.chestTop}>
             <View style={styles.chestLeft}>
-              <View
-                style={[
-                  styles.chestIconBox,
-                  { backgroundColor: colors.amber, borderColor: colors.amberBorder },
-                ]}
-              >
-                <Text style={styles.chestEmoji}>🎁</Text>
-              </View>
               <View style={styles.chestMeta}>
-                <Text style={[styles.chestTitle, { color: theme.isDark ? "#FFE484" : "#5C4000" }]}>
-                  Daily Chest
-                </Text>
-                <Text style={[styles.chestSub, { color: theme.isDark ? "#FFE484" : "#5C4000" }]}>
-                  {remaining === 0 ? "Chest unlocked!" : `${remaining} XP to unlock bonus gems`}
+                <Text style={[styles.chestTitle, { color: colors.text }]}>Daily goal</Text>
+                <Text style={[styles.chestSub, { color: colors.textSecondary }]}>
+                  {remaining === 0
+                    ? "Daily goal reached."
+                    : `${remaining} XP left to reach today's goal`}
                 </Text>
               </View>
             </View>
-            <Text style={[styles.chestCounter, { color: theme.isDark ? "#FFE484" : "#5C4000" }]}>
-              {dailyXp}/{dailyGoalXp}
+            <Text style={[styles.chestCounter, { color: colors.amberText }]}>
+              {effectiveDailyXp}/{dailyGoalXp}
             </Text>
           </View>
 
@@ -102,7 +142,7 @@ export default function QuestScreen() {
               { backgroundColor: colors.coralSoft, borderColor: colors.coralBorder },
             ]}
           >
-            <Text style={[styles.readyText, { color: theme.isDark ? "#FFD6D6" : "#7A0000" }]}>
+            <Text style={[styles.readyText, { color: colors.coralText }]}>
               {weakQueue.length} Ready
             </Text>
           </View>
@@ -115,10 +155,10 @@ export default function QuestScreen() {
               { backgroundColor: colors.emeraldSoft, borderColor: colors.emeraldBorder },
             ]}
           >
-            <Text style={[styles.emptyTitle, { color: theme.isDark ? "#C8F7A8" : "#1E4D00" }]}>
+            <Text style={[styles.emptyTitle, { color: colors.emeraldText }]}>
               All concepts strong!
             </Text>
-            <Text style={[styles.emptySub, { color: theme.isDark ? "#C8F7A8" : "#1E4D00" }]}>
+            <Text style={[styles.emptySub, { color: colors.emeraldText }]}>
               Missed drills from the skill graph appear here so you can recover hearts.
             </Text>
           </View>
@@ -127,7 +167,8 @@ export default function QuestScreen() {
             const remediation = ALL_DRILLS.find((d) => d.remediationFor === weakId);
             const target = remediation ?? drillById.get(weakId);
             if (!target) return null;
-            const isUnit1 = target.unitId === "unit-1";
+            const unitMeta = getUnitDisplayMeta(target.unitId);
+            const isEmerald = unitMeta.tone === "emerald";
 
             return (
               <View
@@ -143,17 +184,11 @@ export default function QuestScreen() {
                       style={[
                         styles.recEyebrow,
                         {
-                          color: isUnit1
-                            ? theme.isDark
-                              ? "#C8F7A8"
-                              : "#1E4D00"
-                            : theme.isDark
-                              ? "#BCE8FF"
-                              : "#00466B",
+                          color: isEmerald ? colors.emeraldText : colors.accentText,
                         },
                       ]}
                     >
-                      {isUnit1 ? "UNIT 1 · PYTHON / DSA" : "UNIT 2 · MISSING SEMESTER"}
+                      {unitMeta.track}
                     </Text>
                     <Text style={[styles.recTitle, { color: colors.text }]}>
                       {formatShortLabel(target)}
@@ -163,12 +198,12 @@ export default function QuestScreen() {
                     style={[
                       styles.recIconBox,
                       {
-                        backgroundColor: isUnit1 ? colors.amberSoft : colors.accentSoft,
-                        borderColor: isUnit1 ? colors.amberBorder : colors.accentBorder,
+                        backgroundColor: isEmerald ? colors.amberSoft : colors.accentSoft,
+                        borderColor: isEmerald ? colors.amberBorder : colors.accentBorder,
                       },
                     ]}
                   >
-                    <Text style={styles.recEmoji}>{isUnit1 ? "🛠️" : "🔀"}</Text>
+                    <Text style={styles.recEmoji}>{unitMeta.icon}</Text>
                   </View>
                 </View>
 
@@ -180,6 +215,12 @@ export default function QuestScreen() {
                   onPress={() =>
                     router.push({ pathname: "/lesson", params: { drillId: target.id } })
                   }
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    hearts < maxHearts
+                      ? `Recover one heart with ${formatShortLabel(target)}`
+                      : `Review ${formatShortLabel(target)}`
+                  }
                   style={({ pressed }) => [
                     styles.recoverBtn,
                     {
@@ -190,7 +231,9 @@ export default function QuestScreen() {
                     },
                   ]}
                 >
-                  <Text style={styles.recoverBtnText}>❤️  RECOVER +1 HEART</Text>
+                  <Text style={[styles.recoverBtnText, { color: colors.textOnAccent }]}>
+                    {hearts < maxHearts ? "Recover +1 heart" : "Review concept"}
+                  </Text>
                 </Pressable>
               </View>
             );
@@ -202,8 +245,10 @@ export default function QuestScreen() {
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1 },
+  safe: { flex: 1, overflow: "hidden" },
   header: {
+    width: "100%",
+    alignSelf: "center",
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
@@ -231,26 +276,31 @@ const styles = StyleSheet.create({
     fontVariant: ["tabular-nums"],
   },
   content: {
+    width: "100%",
+    alignSelf: "center",
     paddingHorizontal: 16,
     paddingBottom: 32,
     gap: 16,
   },
-  chestCard: {
+  metaStrip: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
     borderWidth: 2,
-    borderBottomWidth: 6,
-    borderRadius: 28,
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+  },
+  metaStripText: {
+    fontSize: 12.5,
+    fontWeight: "800",
+    fontVariant: ["tabular-nums"],
+  },
+  chestCard: {
+    borderWidth: 1.5,
+    borderRadius: 20,
     padding: 16,
     gap: 14,
-    overflow: "hidden",
-  },
-  shine: {
-    position: "absolute",
-    top: 8,
-    left: 20,
-    width: 64,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: "rgba(255,255,255,0.45)",
   },
   chestTop: {
     flexDirection: "row",
@@ -311,19 +361,17 @@ const styles = StyleSheet.create({
     fontVariant: ["tabular-nums"],
   },
   emptyCard: {
-    borderWidth: 2,
-    borderBottomWidth: 5,
-    borderRadius: 24,
+    borderWidth: 1.5,
+    borderRadius: 18,
     padding: 18,
     gap: 4,
     alignItems: "center",
   },
   emptyTitle: { fontSize: 16, fontWeight: "800" },
-  emptySub: { fontSize: 13, fontWeight: "700", textAlign: "center", opacity: 0.9 },
+  emptySub: { fontSize: 13, fontWeight: "600", textAlign: "center" },
   recoveryCard: {
-    borderWidth: 2,
-    borderBottomWidth: 5,
-    borderRadius: 24,
+    borderWidth: 1.5,
+    borderRadius: 18,
     padding: 16,
     gap: 10,
   },
@@ -354,9 +402,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   recoverBtnText: {
-    color: "#2E0000",
     fontSize: 14,
     fontWeight: "800",
-    letterSpacing: 0.4,
+    letterSpacing: 0.2,
   },
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ALL_DRILLS, UNIT1_DRILLS, UNIT2_DRILLS } from "@/data";
+import { ALL_DRILLS, UNIT1_DRILLS, UNIT2_DRILLS, validateDrills } from "@/data";
 import { getNextDrill } from "@/services/lessonEngine";
 
 describe("unit2.json", () => {
@@ -39,5 +39,55 @@ describe("unit2.json", () => {
     const allIds = UNIT2_DRILLS.map((d) => d.id);
     const reviewBoss = getNextDrill({ weakQueue: [], completedDrillIds: allIds }, UNIT2_DRILLS);
     expect(reviewBoss?.isBoss).toBe(true);
+  });
+
+  it("validateDrills rejects duplicate ids and unknown remediationFor targets", () => {
+    expect(() =>
+      validateDrills([
+        {
+          id: "dup",
+          unitId: "u1",
+          concept: "c",
+          difficulty: 0,
+          type: "mcq",
+          prompt: "Q",
+          xpReward: 10,
+          options: [
+            { id: "a", label: "A" },
+            { id: "b", label: "B" },
+          ],
+          answer: "a",
+        },
+        {
+          id: "dup",
+          unitId: "u1",
+          concept: "c",
+          difficulty: 0,
+          type: "mcq",
+          prompt: "Q2",
+          xpReward: 10,
+          options: [
+            { id: "a", label: "A" },
+            { id: "b", label: "B" },
+          ],
+          answer: "a",
+        },
+      ]),
+    ).toThrow(/Duplicate drill id/);
+
+    expect(() =>
+      validateDrills([
+        {
+          id: "rem",
+          unitId: "u1",
+          concept: "c",
+          difficulty: 0,
+          type: "explain_check",
+          remediationFor: "missing-id",
+          prompt: "Explain",
+          xpReward: 10,
+        },
+      ]),
+    ).toThrow(/unknown remediationFor/);
   });
 });

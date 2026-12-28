@@ -182,4 +182,19 @@ describe("applyDrillResult", () => {
     const afterMany = getRefilledHearts(2, 5, start, start + HEART_REFILL_MS * 10);
     expect(afterMany.hearts).toBe(5);
   });
+
+  it("awards 0 XP when replaying an already-completed non-weak drill", () => {
+    const state = makeState({
+      lastActiveDate: "2026-12-27",
+      completedDrillIds: ["d1"],
+      sessionCombo: 2,
+      xp: 20,
+      dailyXp: 20,
+    });
+    const result = applyDrillResult(state, SAMPLE_DRILLS[0], { correct: true, hintsUsed: 0 }, NOW_MS);
+    expect(result.xpEarned).toBe(0);
+    expect(result.xp).toBe(20);
+    expect(result.dailyXp).toBe(20);
+    expect(result.sessionCombo).toBe(2);
+  });
 });

@@ -1,3 +1,4 @@
 SARVAM_API_KEY=your_key_here
+API_SHARED_SECRET=
 MOCK_SARVAM=false
 KILL_SWITCH=false

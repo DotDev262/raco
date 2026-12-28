@@ -29,10 +29,15 @@ export interface GraphEdge {
   isActive: boolean;
 }
 
+export type GraphUnitTone = "emerald" | "accent" | "violet" | "amber" | "coral";
+
 export interface GraphUnitHeader {
   unitId: string;
+  track: string;
   title: string;
   subtitle: string;
+  icon: string;
+  tone: GraphUnitTone;
   y: number;
   completedCount: number;
   totalCount: number;
@@ -66,21 +71,91 @@ const CENTER_X = 166;
 const SPINE_PATTERN_X = [166, 98, 222, 112, 232, 108];
 const REMEDIATION_OFFSET_X = 110;
 const MIN_X = 58;
-const MAX_X = GRAPH_CANVAS_WIDTH - 58;
 
-const UNIT_META: Record<string, { title: string; subtitle: string }> = {
+const UNIT_TONE_CYCLE: GraphUnitTone[] = ["emerald", "accent", "violet", "amber", "coral"];
+
+const VIZ_ICON_MAP: Record<string, string> = {
+  array_strip: "📘",
+  pipe_flow: "💻",
+  commit_graph: "🌿",
+  state_machine: "⚙️",
+};
+
+export interface UnitHeaderMeta {
+  track: string;
+  title: string;
+  subtitle: string;
+  icon: string;
+  tone: GraphUnitTone;
+}
+
+export type UnitMetaMap = Record<string, Partial<UnitHeaderMeta>>;
+
+const DEFAULT_UNIT_META: UnitMetaMap = {
   "unit-1": {
-    title: "Unit 1 · Arrays & Core",
+    track: "UNIT 1 · PYTHON / DSA",
+    title: "Arrays & Single-Pass",
     subtitle: "Single-pass invariants, pipes & HEAD",
+    icon: "📘",
+    tone: "emerald",
   },
   "unit-2": {
-    title: "Unit 2 · Shell, Git & Vim",
+    track: "UNIT 2 · MISSING SEMESTER",
+    title: "Shell, Git & Vim",
     subtitle: "Real-world developer workflows",
+    icon: "💻",
+    tone: "accent",
   },
 };
 
-function clampX(x: number): number {
-  return Math.max(MIN_X, Math.min(MAX_X, Math.round(x)));
+export function getUnitDisplayMeta(unitId: string, overrides?: UnitMetaMap): UnitHeaderMeta {
+  const configured = {
+    ...DEFAULT_UNIT_META[unitId],
+    ...overrides?.[unitId],
+  };
+  const formattedUnit = unitId.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  return {
+    track: configured.track ?? formattedUnit,
+    title: configured.title ?? formattedUnit,
+    subtitle: configured.subtitle ?? "",
+    icon: configured.icon ?? "🧭",
+    tone: configured.tone ?? "emerald",
+  };
+}
+
+function deriveUnitHeaderMeta(
+  unitId: string,
+  unitDrills: Drill[],
+  unitIndex: number,
+  overrides?: UnitMetaMap,
+): UnitHeaderMeta {
+  const configured = {
+    ...DEFAULT_UNIT_META[unitId],
+    ...overrides?.[unitId],
+  };
+
+  const formattedUnit = unitId.replace(/[-_]+/g, " ").toUpperCase();
+  const concepts = Array.from(
+    new Set(
+      unitDrills
+        .map((d) => d.concept.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()))
+        .filter(Boolean),
+    ),
+  );
+  const firstVizKind = unitDrills.find((d) => d.visualization)?.visualization?.kind;
+
+  return {
+    track: configured.track ?? formattedUnit,
+    title: configured.title ?? (concepts.slice(0, 2).join(" & ") || formattedUnit),
+    subtitle: configured.subtitle ?? `${unitDrills.length} practice drills`,
+    icon: configured.icon ?? ((firstVizKind && VIZ_ICON_MAP[firstVizKind]) || "🧭"),
+    tone: configured.tone ?? UNIT_TONE_CYCLE[unitIndex % UNIT_TONE_CYCLE.length],
+  };
+}
+
+function clampX(x: number, canvasWidth: number): number {
+  const maxX = Math.max(MIN_X, canvasWidth - 58);
+  return Math.max(MIN_X, Math.min(maxX, Math.round(x)));
 }
 
 export function formatShortLabel(drill: Drill): string {
@@ -111,6 +186,7 @@ export function buildSkillGraphLayout(
   drills: Drill[],
   progress: GraphProgressInput,
   canvasWidth: number = GRAPH_CANVAS_WIDTH,
+  unitMetaOverrides?: UnitMetaMap,
 ): SkillGraphLayout {
   if (drills.length === 0) {
     return {
@@ -153,16 +229,16 @@ export function buildSkillGraphLayout(
   for (let uIdx = 0; uIdx < unitOrder.length; uIdx++) {
     const unitId = unitOrder[uIdx];
     const unitDrills = byUnit.get(unitId)!;
-    const meta = UNIT_META[unitId] ?? {
-      title: unitId.toUpperCase(),
-      subtitle: "Practice drills",
-    };
+    const meta = deriveUnitHeaderMeta(unitId, unitDrills, uIdx, unitMetaOverrides);
 
     const completedCount = unitDrills.filter((d) => completedSet.has(d.id) && !weakSet.has(d.id)).length;
     unitHeaders.push({
       unitId,
+      track: meta.track,
       title: meta.title,
       subtitle: meta.subtitle,
+      icon: meta.icon,
+      tone: meta.tone,
       y: cursorY,
       completedCount,
       totalCount: unitDrills.length,
@@ -180,7 +256,7 @@ export function buildSkillGraphLayout(
       const baseX = drill.isBoss
         ? CENTER_X
         : SPINE_PATTERN_X[i % SPINE_PATTERN_X.length];
-      const x = clampX(baseX * xScale);
+      const x = clampX(baseX * xScale, canvasWidth);
       const y = cursorY + i * ROW_STEP_Y + 26;
 
       rawPositions.set(drill.id, {
@@ -232,6 +308,7 @@ export function buildSkillGraphLayout(
         const goRight = parentPos.x < canvasWidth / 2;
         const rx = clampX(
           parentPos.x + (goRight ? REMEDIATION_OFFSET_X * xScale : -REMEDIATION_OFFSET_X * xScale),
+          canvasWidth,
         );
         const ry = parentPos.y + 18;
         rawPositions.set(rem.id, { x: rx, y: ry, branchKind: "remediation" });
@@ -245,7 +322,7 @@ export function buildSkillGraphLayout(
         });
       } else {
         const y = cursorY + spineDrills.length * ROW_STEP_Y;
-        rawPositions.set(rem.id, { x: clampX(CENTER_X * xScale), y, branchKind: "remediation" });
+        rawPositions.set(rem.id, { x: clampX(CENTER_X * xScale, canvasWidth), y, branchKind: "remediation" });
       }
     }
 
@@ -302,12 +379,12 @@ export function buildSkillGraphLayout(
       status = "locked";
     }
 
-    const meta = UNIT_META[drill.unitId];
+    const header = unitHeaders.find((h) => h.unitId === drill.unitId);
     return {
       id: drill.id,
       drill,
       unitId: drill.unitId,
-      unitTitle: meta?.title ?? drill.unitId,
+      unitTitle: header?.title ?? drill.unitId,
       label: formatShortLabel(drill),
       x: pos.x,
       y: pos.y,
